@@ -158,10 +158,13 @@ func (d *DiffState) prepare() {
 				}
 				tops = append(tops, top)
 				b := block{kind: blockDeleted, height: height, from: h.A0, to: h.A1, hunk: hi}
-				if h.B0 < viewB.text.LineCount() {
+				// Lines deleted after the last line shown go below it: the
+				// empty line after the text's final newline, which the
+				// diff leaves out, would take their room but show none.
+				if h.B0 < nB {
 					b.line = h.B0
 				} else {
-					b.line, b.below = viewB.text.LineCount()-1, true
+					b.line, b.below = max(0, nB-1), true
 				}
 				blkB = append(blkB, b)
 			}

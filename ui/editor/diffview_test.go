@@ -1419,3 +1419,18 @@ func TestDiffViewForgetsDeletedLines(t *testing.T) {
 		t.Errorf("%d shaped rows of 2,000 deleted lines still kept", n)
 	}
 }
+
+// Lines deleted from the end of a text that ends with a newline show
+// below the last line, not on the empty line after the newline, which
+// the diff leaves out: there they took their room but never showed.
+func TestDiffViewDeletedAtEndShow(t *testing.T) {
+	d := &DiffState{Old: NewBuffer("a\nb\ngone 1\ngone 2\n"), New: NewBuffer("a\nb\n"), Layout: DiffUnified, FitContent: true}
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() { DiffView(c, d).FillWidth() })
+	}, 600, 400)
+	tt.Frame()
+	tt.Frame()
+	if _, ok := d.oldView.lines.m[3]; !ok {
+		t.Fatal("the lines deleted at the end were not laid out to show")
+	}
+}
