@@ -1275,8 +1275,10 @@ func (v *virtual[T, K]) layout(full bool) {
 		})
 		e.wake()
 	}
+	// The list stays marked where a row asked for it while it was placed, as
+	// one whose content wraps at a new width and is higher by it: it places
+	// its rows again, in another round of the frame's layout.
 	n = e.n(v.id)
-	n.dirty &^= dirtyWindow
 	if v.gliding {
 		// Gliding to the end: the rows are placed again in the next
 		// frame, which repainting the list asks for.
