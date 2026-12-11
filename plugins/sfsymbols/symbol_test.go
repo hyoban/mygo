@@ -3,19 +3,20 @@ package sfsymbols
 import (
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // box is an SVG square filling its view box, for a fallback that shows.
-var box = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="currentColor"/></svg>`))
+var square = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="currentColor"/></svg>`))
 
 // TestSymbolElement checks that a Symbol is named for assistive technology
 // and sized as asked, at the theme's font size by default.
 func TestSymbolElement(t *testing.T) {
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Row(c).Children(func() {
-			Symbol(c, "gearshape")
-			Symbol(c, "trash").Size(32).Color(ui.RGB(255, 0, 0)).Weight(Bold).Fill()
+	tt := ui.NewTester(func() {
+		ui.Row().Children(func() {
+			Symbol("gearshape")
+			Symbol("trash").Size(32).Color(style.RGB(255, 0, 0)).Weight(Bold).Fill()
 		})
 	}, 200, 100)
 	r, ok := tt.Find("gearshape")
@@ -30,9 +31,9 @@ func TestSymbolElement(t *testing.T) {
 // TestSymbolFallback checks that a name no system has draws the fallback,
 // in the symbol's color.
 func TestSymbolFallback(t *testing.T) {
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.RGB(255, 255, 255)).Children(func() {
-			Symbol(c, "no.such.symbol").Size(20).Color(ui.RGB(255, 0, 0)).Fallback(box)
+	tt := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(255, 255, 255))).Children(func() {
+			Symbol("no.such.symbol").Size(20).Color(style.RGB(255, 0, 0)).Fallback(square)
 		})
 	}, 40, 40)
 	tt.Frame()
@@ -48,12 +49,42 @@ func TestSymbolFallback(t *testing.T) {
 	}
 }
 
+// A symbol in a color of the theme follows it.
+func TestSymbolThemeColor(t *testing.T) {
+	var c0 *ui.Context
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		c0 = c
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			Symbol("no.such.symbol").Size(20).Fallback(square)
+		})
+	}, 40, 40)
+	r, _ := tt.Find("no.such.symbol")
+	mid := func() (uint8, uint8, uint8) {
+		img := tt.Image()
+		s := img.Rect.Dx() / 40
+		p := img.RGBAAt(int(r.X+r.W/2)*s, int(r.Y+r.H/2)*s)
+		return p.R, p.G, p.B
+	}
+	light := ui.LightTheme().Text
+	if r, g, b := mid(); r != light.R || g != light.G || b != light.B {
+		t.Errorf("in the light theme, %d,%d,%d, want its text's %v", r, g, b, light)
+	}
+	c0.SetTheme(ui.DarkTheme())
+	tt.Frame()
+	dark := ui.DarkTheme().Text
+	if r, g, b := mid(); r != dark.R || g != dark.G || b != dark.B {
+		t.Errorf("in the dark theme, %d,%d,%d, want its text's %v", r, g, b, dark)
+	}
+}
+
 // TestSymbolTextColor checks that a symbol without a Color draws in the
 // color of the text around it, as an Icon does.
 func TestSymbolTextColor(t *testing.T) {
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.RGB(255, 255, 255)).TextColor(ui.RGB(0, 0, 255)).Children(func() {
-			Symbol(c, "no.such.symbol").Size(20).Fallback(box)
+	col := ui.NewSignal(style.RGB(0, 0, 255))
+	tt := ui.NewTester(func() {
+		ui.Column().Style(style.Size(40), style.Background(style.RGB(255, 255, 255)), style.TextColor(col)).Children(func() {
+			Symbol("no.such.symbol").Size(20).Fallback(square)
 		})
 	}, 40, 40)
 	tt.Frame()
@@ -61,10 +92,18 @@ func TestSymbolTextColor(t *testing.T) {
 	if !ok {
 		t.Fatal("no.such.symbol not found")
 	}
-	img := tt.Image()
-	s := img.Rect.Dx() / 40
-	px := img.RGBAAt(int(r.X+r.W/2)*s, int(r.Y+r.H/2)*s)
-	if px.B < 200 || px.R > 60 || px.G > 60 {
-		t.Errorf("the fallback's middle is %v, want the text's blue", px)
+	middle := func() (r8, b8 uint8) {
+		img := tt.Image()
+		s := img.Rect.Dx() / 40
+		px := img.RGBAAt(int(r.X+r.W/2)*s, int(r.Y+r.H/2)*s)
+		return px.R, px.B
+	}
+	if red, blue := middle(); blue < 200 || red > 60 {
+		t.Errorf("the fallback's middle is red %d, blue %d, want the text's blue", red, blue)
+	}
+	col.Set(style.RGB(255, 0, 0))
+	tt.Frame()
+	if red, blue := middle(); red < 200 || blue > 60 {
+		t.Errorf("the text's color changed, the fallback's middle is red %d, blue %d", red, blue)
 	}
 }

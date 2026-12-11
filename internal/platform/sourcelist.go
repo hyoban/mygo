@@ -31,6 +31,9 @@ type SourceList interface {
 	Refresh(items []uint64, rows []SourceListItem)
 	// Visible returns the items of the rows in view.
 	Visible() []uint64
+	// Forget forgets what the rows of these items show, out of view: the
+	// list asks its handler for them again once they come into view.
+	Forget(items []uint64)
 	// Select chooses item, 0 for none, without telling the handler.
 	Select(item uint64)
 	// ScrollTo scrolls as little as shows the row of item.

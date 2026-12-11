@@ -12,6 +12,8 @@ type NativeView interface {
 	TabInto(back bool)
 	// HasFocus reports whether the view has the keyboard.
 	HasFocus() bool
+	// Blur gives the surface the keyboard back where the view has it.
+	Blur()
 	// Close destroys the view; its handler hears no more of it.
 	Close()
 }

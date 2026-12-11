@@ -1,69 +1,82 @@
 package ui
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/egoist/mygo/style"
+)
 
 func TestTextServicesOfInput(t *testing.T) {
-	text := "hello world"
-	tt := coreNewTester(func(c *context) {
-		coreTextInput(c, &text).Width(200).Label("name").AutoFocus()
+	text := NewSignal("hello world")
+	tt := NewTester(func() {
+		TextInput(text).Label("name").AutoFocus()
 	}, 300, 100)
-	ts := textServices{tt.rt}
-	if got, editable := ts.ServicedText(); got != "" || !editable {
+	tt.Frame()
+	if got, editable := tt.ServicedText(); got != "" || !editable {
 		t.Errorf("nothing selected, the services get %q, editable %v", got, editable)
 	}
 	tt.Command("selectAll")
-	if got, editable := ts.ServicedText(); got != "hello world" || !editable {
+	if got, editable := tt.ServicedText(); got != "hello world" || !editable {
 		t.Errorf("all selected, the services get %q, editable %v", got, editable)
 	}
 	// What a service gives back takes the selection's place, as typed.
-	ts.ReplaceServicedText("Hello, World!")
-	tt.Frame()
-	if text != "Hello, World!" {
-		t.Errorf("the service's text left %q", text)
+	tt.ReplaceServicedText("Hello, World!")
+	if got := text.Peek(); got != "Hello, World!" {
+		t.Errorf("the service's text left %q", got)
 	}
 }
 
 func TestTextServicesOfPassword(t *testing.T) {
-	text := "secret"
-	tt := coreNewTester(func(c *context) {
-		coreTextInput(c, &text).Password().Width(200).Label("password").AutoFocus()
+	text := NewSignal("secret")
+	tt := NewTester(func() {
+		TextInput(text).Password(true).Label("password").AutoFocus()
 	}, 300, 100)
+	tt.Frame()
 	tt.Command("selectAll")
-	if got, _ := (textServices{tt.rt}).ServicedText(); got != "" {
+	if got, _ := tt.ServicedText(); got != "" {
 		t.Errorf("a password gives the services %q", got)
 	}
 }
 
 func TestTextServicesOfSelectableText(t *testing.T) {
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Selectable().Padding(12).Gap(8).Children(func() {
-			coreText(c, "Alpha beta")
-			coreText(c, "Gamma delta")
+	tt := NewTester(func() {
+		Column().Selectable().Label("notes").Style(style.Padding(12), style.Gap(8)).Children(func() {
+			Text("Alpha beta")
+			Text("Gamma delta")
 		})
 	}, 300, 150)
-	x, y := selectableAt(t, tt, "Alpha beta", 6)
-	tt.Press(x, y)
-	x, y = selectableAt(t, tt, "Gamma delta", 5)
-	tt.Move(x, y)
-	tt.Release(x, y)
-	ts := textServices{tt.rt}
-	if got, editable := ts.ServicedText(); got != "beta\nGamma" || editable {
+	r, _ := tt.Find("Alpha beta")
+	tt.ClickAt(r.Center())
+	tt.Command("selectAll")
+	const all = "Alpha beta\nGamma delta"
+	if got, editable := tt.ServicedText(); got != all || editable {
 		t.Errorf("the services get %q, editable %v, of the selection", got, editable)
 	}
 	// Nothing takes the place of text that cannot be edited.
-	ts.ReplaceServicedText("x")
-	if got, _ := ts.ServicedText(); got != "beta\nGamma" {
+	tt.ReplaceServicedText("x")
+	if got, _ := tt.ServicedText(); got != all {
 		t.Errorf("replacing selectable text left %q selected", got)
 	}
 }
 
+func TestTextServicesOfElement(t *testing.T) {
+	tt := NewTester(func() {
+		Box().Style(style.Size(50)).Label("drawn").Focusable().AutoFocus().TextServices(func() string { return "chosen" })
+	}, 300, 100)
+	tt.Frame()
+	if got, editable := tt.ServicedText(); got != "chosen" || editable {
+		t.Errorf("the services get %q, editable %v", got, editable)
+	}
+}
+
 func TestTextMenusAreMarked(t *testing.T) {
-	text := "hello"
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Gap(8).Children(func() {
-			coreTextInput(c, &text).Width(200).Label("name")
-			coreButton(c, "Sort").Menu(func(m *Menu) { m.Item("Name") })
-			coreButton(c, "Row").ContextMenu(func(m *Menu) { m.Item("Rename") })
+	text := NewSignal("hello")
+	tt := NewTester(func() {
+		Column().Style(style.Gap(8)).Children(func() {
+			TextInput(text).Label("name")
+			Button("Sort").Menu(func(m *Menu) { m.Item("Name") })
+			Button("Row").ContextMenu(func(m *Menu) { m.Item("Rename") })
+			Text("Selectable").Selectable()
 		})
 	}, 300, 200)
 	for _, c := range []struct {
@@ -72,6 +85,7 @@ func TestTextMenusAreMarked(t *testing.T) {
 		text bool
 	}{
 		{"a text input's", func() error { return tt.RightClick("name") }, true},
+		{"a selectable text's", func() error { return tt.RightClick("Selectable") }, true},
 		{"a menu button's", func() error { return tt.Click("Sort") }, false},
 		{"another element's", func() error { return tt.RightClick("Row") }, false},
 	} {
@@ -82,9 +96,8 @@ func TestTextMenusAreMarked(t *testing.T) {
 		if tt.h.menu == nil {
 			t.Fatalf("%s menu did not open", c.name)
 		}
-		if tt.h.menu.Text != c.text {
-			t.Errorf("%s menu is marked of text %v, want %v", c.name, tt.h.menu.Text, c.text)
+		if tt.MenuOfText() != c.text {
+			t.Errorf("%s menu is marked of text %v, want %v", c.name, tt.MenuOfText(), c.text)
 		}
-		tt.Key(0, KeyEscape)
 	}
 }

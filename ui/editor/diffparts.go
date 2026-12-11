@@ -1,9 +1,8 @@
 package editor
 
 import (
-	"fmt"
-
 	"github.com/egoist/mygo/internal/l10n"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -34,11 +33,15 @@ type DiffSeparator struct {
 	// Header is the header of a patch's hunk (SetPatch), as
 	// "@@ -12,7 +12,8 @@ func main", for a separator of no lines.
 	Header string
+	// Blank is set for the half over the new side of a separator of a
+	// split view with Connectors, where each side has its own: it shows
+	// the bar alone, the old side's half the text and the buttons.
+	Blank bool
 
 	d     *DiffState
 	a     int // the old line its gap starts at
 	theme *Theme
-	font  ui.Font
+	font  Font
 	// oldWidth is the old side's width in a split view, which a header's
 	// text keeps to, as the separator spans the new side too; 0 in a
 	// unified view.
@@ -56,7 +59,7 @@ func (s *DiffSeparator) ExpandAll()  { s.d.expand(s.a, 1, true) }
 func (s *DiffSeparator) Collapse() { s.d.collapse(s.a) }
 
 // Font is the viewer's font, and Theme its colors.
-func (s *DiffSeparator) Font() ui.Font { return s.font }
+func (s *DiffSeparator) Font() Font    { return s.font }
 func (s *DiffSeparator) Theme() *Theme { return s.theme }
 
 // DefaultSeparator builds the viewer's own separator into sep, as
@@ -65,152 +68,95 @@ func (s *DiffSeparator) Theme() *Theme { return s.theme }
 // all, and a button collapsing the lines expanded; or, of lines all
 // expanded, that button and "N unmodified lines", which collapses them;
 // or a hunk's header. Shift expands all the lines from any button.
-func DefaultSeparator(c *ui.Context, sep ui.Element, s *DiffSeparator) {
-	t := c.Theme()
+func DefaultSeparator(sep ui.Element, s *DiffSeparator) {
+	c := ui.Current()
 	tx := l10n.In(c.Locale())
 	ct := s.Theme()
 	const pad = 4
-	sep.Padding(pad)
-	sep.Children(func() {
-		bar := ui.Row(c).Grow(1).AlignSelf(ui.Stretch).AlignItems(ui.Center).Gap(t.Space(0.5)).Padding(0, t.Space(1.5)).
-			Radius(6).Background(mixLab(ct.Background, ct.Text, 0.06))
-		bar.Children(func() {
-			if s.Lines == 0 && s.Revealed == 0 {
-				h := ui.Text(c, s.Header).Font(s.Font().Family).FontSize(s.Font().Size - 1).TextColor(t.TextMuted).SingleLine().Shrink(1)
-				if s.oldWidth > 0 {
-					// Cut at the line between the sides, the bar's padding
-					// short of it.
-					h.MaxWidth(max(s.oldWidth-pad-2*t.Space(1.5), 0))
-				}
-				return
+	sep.Style(style.Padding(pad))
+	bar := ui.Row().Style(
+		style.Grow(1), style.Height(style.Fill), style.Align(style.Center), style.Gap(4), style.Padding(0, 12), style.Radius(6),
+		style.Background(mixLab(ct.Background, ct.Text, 0.06)),
+	)
+	bar.Children(func() {
+		if s.Blank {
+			return
+		}
+		if s.Lines == 0 && s.Revealed == 0 {
+			st := style.Of(style.Font(s.Font().Family), style.FontSize(s.Font().Size-1), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+			if s.oldWidth > 0 {
+				// Cut at the line between the sides.
+				st = style.Of(st, style.MaxWidth(max(s.oldWidth-pad-24, 1)))
 			}
-			expand := func(fn func()) {
+			ui.Text(s.Header).Style(st)
+			return
+		}
+		expand := func(fn func()) func() {
+			return func() {
 				if c.Modifiers()&ui.Shift != 0 {
 					fn = s.ExpandAll
 				}
 				fn()
 			}
-			chevron := func(dir int, label string, fn func()) {
-				b := ui.ButtonBase(c).Key(label).Size(20, 20).Radius(4).Label(label).Tooltip(label).Cursor(ui.CursorPointer)
-				if b.Hovered() {
-					b.Background(ct.Text.Alpha(0.08))
+		}
+		chevron := func(dir int, label string, fn func()) {
+			if dir != 2 {
+				fn = expand(fn)
+			}
+			ui.Box().Label(label).Tooltip(label).Style(
+				style.Width(20), style.Height(20), style.Radius(4), style.Cursor(style.CursorPointer),
+				style.Hover(style.Background(ct.Text.Alpha(0.08))),
+			).OnClick(fn).Draw(func(p *ui.Painter, r ui.Rect) {
+				cx, cy, d := r.X+r.W/2, r.Y+r.H/2, float32(3.5)
+				col := p.Theme().TextMuted
+				switch dir {
+				case 2: // collapse: chevrons pointing in
+					polyline(p, []ui.Point{{X: cx - d, Y: cy - 2 - d}, {X: cx, Y: cy - 2}, {X: cx + d, Y: cy - 2 - d}}, 1.5, col)
+					polyline(p, []ui.Point{{X: cx - d, Y: cy + 2 + d}, {X: cx, Y: cy + 2}, {X: cx + d, Y: cy + 2 + d}}, 1.5, col)
+				case 1:
+					polyline(p, []ui.Point{{X: cx - d, Y: cy - d/2}, {X: cx, Y: cy + d/2}, {X: cx + d, Y: cy - d/2}}, 1.5, col)
+				case -1:
+					polyline(p, []ui.Point{{X: cx - d, Y: cy + d/2}, {X: cx, Y: cy - d/2}, {X: cx + d, Y: cy + d/2}}, 1.5, col)
+				default:
+					polyline(p, []ui.Point{{X: cx - d, Y: cy - 2}, {X: cx, Y: cy - 2 - d}, {X: cx + d, Y: cy - 2}}, 1.5, col)
+					polyline(p, []ui.Point{{X: cx - d, Y: cy + 2}, {X: cx, Y: cy + 2 + d}, {X: cx + d, Y: cy + 2}}, 1.5, col)
 				}
-				b.Draw(func(p *ui.Painter, r ui.Rect) {
-					cx, cy, d := r.X+r.W/2, r.Y+r.H/2, float32(3.5)
-					var path ui.Path
-					switch dir {
-					case 2: // collapse: chevrons pointing in
-						path.MoveTo(cx-d, cy-2-d).LineTo(cx, cy-2).LineTo(cx+d, cy-2-d)
-						path.MoveTo(cx-d, cy+2+d).LineTo(cx, cy+2).LineTo(cx+d, cy+2+d)
-					case 1:
-						path.MoveTo(cx-d, cy-d/2).LineTo(cx, cy+d/2).LineTo(cx+d, cy-d/2)
-					case -1:
-						path.MoveTo(cx-d, cy+d/2).LineTo(cx, cy-d/2).LineTo(cx+d, cy+d/2)
-					default:
-						path.MoveTo(cx-d, cy-2).LineTo(cx, cy-2-d).LineTo(cx+d, cy-2)
-						path.MoveTo(cx-d, cy+2).LineTo(cx, cy+2+d).LineTo(cx+d, cy+2)
-					}
-					p.StrokePath(&path, 1.5, t.TextMuted)
-				})
-				if b.Clicked() {
-					if dir == 2 {
-						fn()
-					} else {
-						expand(fn)
-					}
-				}
-			}
-			label := tx.UnmodifiedLines(s.Lines)
-			if s.Lines == 0 {
-				label = tx.UnmodifiedLines(s.Revealed)
-				chevron(2, tx.Collapse(), s.Collapse)
-				b := ui.ButtonBase(c).Key("all").Padding(t.Space(0.5), t.Space(1)).Radius(4).Label(tx.CollapseLines(label)).Cursor(ui.CursorPointer)
-				b.Children(func() { ui.Text(c, label).FontSize(max(t.FontSize-1, 11)).TextColor(t.TextMuted) })
-				if b.Clicked() {
-					s.Collapse()
-				}
-				return
-			}
-			switch {
-			case s.First:
-				chevron(-1, tx.ExpandUp(), s.ExpandUp)
-			case s.Last:
-				chevron(1, tx.ExpandDown(), s.ExpandDown)
-			case s.Lines <= s.Step:
-				chevron(0, tx.ExpandAll(), s.ExpandAll)
-			default:
-				chevron(1, tx.ExpandDown(), s.ExpandDown)
-				chevron(-1, tx.ExpandUp(), s.ExpandUp)
-			}
-			b := ui.ButtonBase(c).Key("all").Padding(t.Space(0.5), t.Space(1)).Radius(4).Label(tx.Expand(label)).Cursor(ui.CursorPointer)
-			b.Children(func() { ui.Text(c, label).FontSize(max(t.FontSize-1, 11)).TextColor(t.TextMuted) })
-			if b.Clicked() {
-				s.ExpandAll()
-			}
-			if s.Revealed > 0 {
-				chevron(2, tx.Collapse(), s.Collapse)
-			}
-		})
+			})
+		}
+		words := func(name, label string, fn func()) {
+			ui.Box().Label(name).Style(style.Padding(2, 4), style.Radius(4), style.Cursor(style.CursorPointer)).
+				OnClick(fn).Children(func() {
+				ui.Text(label).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+			})
+		}
+		if s.Lines == 0 {
+			label := tx.UnmodifiedLines(s.Revealed)
+			chevron(2, tx.Collapse(), s.Collapse)
+			words(tx.CollapseLines(label), label, s.Collapse)
+			return
+		}
+		switch {
+		case s.First:
+			chevron(-1, tx.ExpandUp(), s.ExpandUp)
+		case s.Last:
+			chevron(1, tx.ExpandDown(), s.ExpandDown)
+		case s.Lines <= s.Step:
+			chevron(0, tx.ExpandAll(), s.ExpandAll)
+		default:
+			chevron(1, tx.ExpandDown(), s.ExpandDown)
+			chevron(-1, tx.ExpandUp(), s.ExpandUp)
+		}
+		label := tx.UnmodifiedLines(s.Lines)
+		words(tx.Expand(label), label, s.ExpandAll)
+		if s.Revealed > 0 {
+			chevron(2, tx.Collapse(), s.Collapse)
+		}
 	})
 }
 
 // buildSeparators places the separators in view across the viewer, both
 // sides of a split one, over the room the lines leave them, and builds
 // them.
-func (d *DiffState) buildSeparators(c *ui.Context, ct *Theme) {
-	ed := &d.eds[1]
-	d.built = d.geom()
-	render := d.RenderSeparator
-	if render == nil {
-		render = DefaultSeparator
-	}
-	ed.blocksInView(func(b *block, top float64) {
-		s := &DiffSeparator{d: d, Step: d.expansionLines(), theme: ct, font: ed.view.font}
-		if d.Layout != DiffUnified {
-			s.oldWidth = d.split.widths(d.split.width)[0]
-		}
-		var key string
-		switch b.kind {
-		case blockSeparator:
-			g := d.gapList[b.hunk]
-			s.Lines, s.Revealed, s.First, s.Last, s.a = b.to-b.from, g.revealed, g.before, g.after, g.a
-			key = fmt.Sprint("separator ", g.a)
-		case blockHeader:
-			s.Header, _ = b.id.(string)
-			key = fmt.Sprint("header ", b.hunk)
-		default:
-			return
-		}
-		label := s.Header
-		if n := max(s.Lines, s.Revealed); n > 0 {
-			label = l10n.In(c.Locale()).UnmodifiedLines(n)
-		}
-		sep := ui.Box(c).Key(key).Absolute().Left(0).Right(ed.trackWidth()).Top(float32(top - ed.scrollY)).Height(b.height).
-			Role(ui.RoleGroup).Label(label).Cursor(ui.CursorDefault).KeepFocus().HandleInput(ed.wheelOnly)
-		render(c, sep, s)
-	})
-}
-
-// buildFindBars builds the find bars of the sides open, after the
-// separators, which would cover them: each in a layer over its side.
-func (d *DiffState) buildFindBars(c *ui.Context) {
-	for i := range d.eds {
-		ed := &d.eds[i]
-		if !ed.find.open || d.Layout == DiffUnified && i == 0 {
-			continue
-		}
-		layer := ui.Box(c).Key(fmt.Sprint("find layer ", i)).Absolute().Top(0).Bottom(0).PassThrough()
-		switch w := d.split.widths(d.split.width); {
-		case d.Layout == DiffUnified || d.split.width <= 0:
-			layer.Left(0).Right(0)
-		case i == 0:
-			layer.Left(0).Width(w[0])
-		default:
-			layer.Right(0).Width(w[1])
-		}
-		layer.Children(func() { ed.buildFindBar(c) })
-	}
-}
 
 // DiffHunkActions are the actions on a change of a diff, as
 // RenderHunkActions builds them: reverting it, or keeping it.
@@ -229,32 +175,25 @@ func (a *DiffHunkActions) Keep()   { a.d.Accept(a.Index) }
 
 // DefaultHunkActions builds the viewer's own actions into bar: Revert and
 // Keep buttons.
-func DefaultHunkActions(c *ui.Context, bar ui.Element, a *DiffHunkActions) {
-	t := c.Theme()
+func DefaultHunkActions(bar ui.Element, a *DiffHunkActions) {
 	lh := a.d.eds[1].view.lineHeight
-	bar.Row().Gap(t.Space(1))
-	tx := l10n.In(c.Locale())
-	bar.Children(func() {
-		for _, act := range []struct {
-			key, label string
-			fn         func()
-		}{{"revert", tx.Revert(), a.Revert}, {"keep", tx.Keep(), a.Keep}} {
-			btn := ui.ButtonBase(c).Key(act.key).Padding(0, t.Space(2)).Height(lh-4).Radius(t.Radius-2).
-				Background(t.Surface).Border(1, t.Border).Label(tx.HunkAction(act.label))
-			btn.Children(func() { ui.Text(c, act.label).FontSize(max(11, t.FontSize-2)) })
-			if btn.Clicked() {
-				act.fn()
-			}
-		}
-	})
+	tx := l10n.In(ui.Current().Locale())
+	bar.Style(style.Direction(style.Horizontal), style.Gap(4))
+	for _, act := range []struct {
+		label string
+		fn    func()
+	}{{tx.Revert(), a.Revert}, {tx.Keep(), a.Keep}} {
+		ui.Button(act.label).Label(tx.HunkAction(act.label)).
+			Style(style.Padding(0, 8), style.Height(lh-4), style.MinHeight(lh-4), style.FontSize(11)).OnClick(act.fn)
+	}
 }
 
 // DefaultGutterButton builds the viewer's own gutter button into btn: a
 // + on the accent color.
-func DefaultGutterButton(c *ui.Context, btn ui.Element, r DiffLineRange) {
-	t := c.Theme()
-	btn.Radius(4).Background(t.Accent).Label(l10n.In(c.Locale()).Line(r.Start + 1))
+func DefaultGutterButton(btn ui.Element, r DiffLineRange) {
+	btn.Style(style.Radius(4), style.Background(style.Palette.Accent)).Label(l10n.In(ui.Current().Locale()).Line(r.Start + 1))
 	btn.Draw(func(p *ui.Painter, r ui.Rect) {
+		t := p.Theme()
 		cx, cy := r.X+r.W/2, r.Y+r.H/2
 		p.Line(cx-4, cy, cx+4, cy, 1.5, t.AccentText)
 		p.Line(cx, cy-4, cx, cy+4, 1.5, t.AccentText)

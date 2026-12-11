@@ -1,4 +1,4 @@
-//go:build linux && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64) && !android
 
 package audio
 
@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 	"unsafe"
@@ -18,14 +19,15 @@ import (
 // well, or else ALSA's default device. Both block while the device holds
 // enough, from the output's goroutine.
 
-const linuxFrames = sampleRate / 100 // per write: 10 ms
+// linuxFrames is how many frames go in a write: 10 ms.
+func linuxFrames(rate int) int { return max(2, rate/100) }
 
 var (
 	pulseLoad sync.Once
 	pulseErr  error
 
 	paSimpleNew   func(server, name *byte, dir int32, dev, stream *byte, spec *paSampleSpec, chmap, attr unsafe.Pointer, err *int32) uintptr
-	paSimpleWrite func(s uintptr, data unsafe.Pointer, bytes uintptr, err *int32) int32
+	paSimpleWrite uintptr // through a cCaller, on every write
 	paSimpleFree  func(s uintptr)
 	paStrerror    func(err int32) string
 
@@ -34,7 +36,7 @@ var (
 
 	sndPcmOpen      func(pcm *uintptr, name *byte, stream int32, mode int32) int32
 	sndPcmSetParams func(pcm uintptr, format, access int32, channels, rate uint32, softResample int32, latency uint32) int32
-	sndPcmWritei    func(pcm uintptr, buf unsafe.Pointer, frames uintptr) int
+	sndPcmWritei    uintptr // through a cCaller, on every write
 	sndPcmRecover   func(pcm uintptr, err int32, silent int32) int32
 	sndPcmClose     func(pcm uintptr) int32
 	sndStrerror     func(err int32) string
@@ -71,21 +73,25 @@ func appName() string {
 	return "mygo"
 }
 
-func openDevice(ahead time.Duration) (device, int, error) {
-	d, perr := openPulse(ahead)
+func openDevice(ahead time.Duration, rate int) (device, int, int, error) {
+	d, perr := openPulse(ahead, rate)
 	if perr == nil {
-		return d, linuxFrames, nil
+		return d, linuxFrames(rate), rate, nil
 	}
-	d, aerr := openALSA(ahead)
+	d, aerr := openALSA(ahead, rate)
 	if aerr == nil {
-		return d, linuxFrames, nil
+		return d, linuxFrames(rate), rate, nil
 	}
-	return nil, 0, errors.Join(perr, aerr)
+	return nil, 0, 0, errors.Join(perr, aerr)
 }
 
-type pulseDevice struct{ s uintptr }
+type pulseDevice struct {
+	s    uintptr
+	code int32 // pa_simple_write's error
+	c    cCaller
+}
 
-func openPulse(ahead time.Duration) (device, error) {
+func openPulse(ahead time.Duration, rate int) (device, error) {
 	pulseLoad.Do(func() {
 		lib, err := purego.Dlopen("libpulse-simple.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
 		if err != nil {
@@ -93,21 +99,21 @@ func openPulse(ahead time.Duration) (device, error) {
 			return
 		}
 		purego.RegisterLibFunc(&paSimpleNew, lib, "pa_simple_new")
-		purego.RegisterLibFunc(&paSimpleWrite, lib, "pa_simple_write")
+		paSimpleWrite = cFunc(lib, "pa_simple_write")
 		purego.RegisterLibFunc(&paSimpleFree, lib, "pa_simple_free")
 		purego.RegisterLibFunc(&paStrerror, lib, "pa_strerror")
 	})
 	if pulseErr != nil {
 		return nil, pulseErr
 	}
-	spec := paSampleSpec{format: paSampleFloat32LE, rate: sampleRate, channels: channels}
+	spec := paSampleSpec{format: paSampleFloat32LE, rate: uint32(rate), channels: channels}
 	// ahead, asking for more every 10 ms.
 	const frame = channels * 4
 	attr := paBufferAttr{
 		maxLength: ^uint32(0),
-		tLength:   uint32(int64(ahead) * sampleRate / int64(time.Second) * frame),
+		tLength:   uint32(int64(ahead) * int64(rate) / int64(time.Second) * frame),
 		preBuf:    ^uint32(0),
-		minReq:    linuxFrames * frame,
+		minReq:    uint32(linuxFrames(rate)) * frame,
 		fragSize:  ^uint32(0),
 	}
 	var code int32
@@ -116,22 +122,27 @@ func openPulse(ahead time.Duration) (device, error) {
 	if s == 0 {
 		return nil, fmt.Errorf("audio: PulseAudio: %s", paStrerror(code))
 	}
-	return &pulseDevice{s}, nil
+	return &pulseDevice{s: s}, nil
 }
 
 func (d *pulseDevice) write(samples []float32) error {
-	var code int32
-	if paSimpleWrite(d.s, unsafe.Pointer(&samples[0]), uintptr(len(samples)*4), &code) < 0 {
-		return fmt.Errorf("audio: PulseAudio: %s", paStrerror(code))
+	// samples and d.code are on the heap, as a cCaller needs.
+	r := int32(d.c.call(paSimpleWrite, d.s, uintptr(unsafe.Pointer(&samples[0])), uintptr(len(samples)*4), uintptr(unsafe.Pointer(&d.code))))
+	runtime.KeepAlive(samples)
+	if r < 0 {
+		return fmt.Errorf("audio: PulseAudio: %s", paStrerror(d.code))
 	}
 	return nil
 }
 
 func (d *pulseDevice) close() { paSimpleFree(d.s) }
 
-type alsaDevice struct{ pcm uintptr }
+type alsaDevice struct {
+	pcm uintptr
+	c   cCaller
+}
 
-func openALSA(ahead time.Duration) (device, error) {
+func openALSA(ahead time.Duration, rate int) (device, error) {
 	alsaLoad.Do(func() {
 		lib, err := purego.Dlopen("libasound.so.2", purego.RTLD_NOW|purego.RTLD_GLOBAL)
 		if err != nil {
@@ -140,7 +151,7 @@ func openALSA(ahead time.Duration) (device, error) {
 		}
 		purego.RegisterLibFunc(&sndPcmOpen, lib, "snd_pcm_open")
 		purego.RegisterLibFunc(&sndPcmSetParams, lib, "snd_pcm_set_params")
-		purego.RegisterLibFunc(&sndPcmWritei, lib, "snd_pcm_writei")
+		sndPcmWritei = cFunc(lib, "snd_pcm_writei")
 		purego.RegisterLibFunc(&sndPcmRecover, lib, "snd_pcm_recover")
 		purego.RegisterLibFunc(&sndPcmClose, lib, "snd_pcm_close")
 		purego.RegisterLibFunc(&sndStrerror, lib, "snd_strerror")
@@ -152,16 +163,18 @@ func openALSA(ahead time.Duration) (device, error) {
 	if e := sndPcmOpen(&pcm, cstr("default"), sndPcmStreamPlayback, 0); e < 0 {
 		return nil, fmt.Errorf("audio: ALSA: %s", sndStrerror(e))
 	}
-	if e := sndPcmSetParams(pcm, sndPcmFormatFloatLE, sndPcmAccessRWInterleaved, channels, sampleRate, 1, uint32(ahead.Microseconds())); e < 0 {
+	if e := sndPcmSetParams(pcm, sndPcmFormatFloatLE, sndPcmAccessRWInterleaved, channels, uint32(rate), 1, uint32(ahead.Microseconds())); e < 0 {
 		sndPcmClose(pcm)
 		return nil, fmt.Errorf("audio: ALSA: %s", sndStrerror(e))
 	}
-	return &alsaDevice{pcm}, nil
+	return &alsaDevice{pcm: pcm}, nil
 }
 
 func (d *alsaDevice) write(samples []float32) error {
 	for len(samples) > 0 {
-		n := sndPcmWritei(d.pcm, unsafe.Pointer(&samples[0]), uintptr(len(samples)/channels))
+		// samples is on the heap, as a cCaller needs.
+		n := int(d.c.call(sndPcmWritei, d.pcm, uintptr(unsafe.Pointer(&samples[0])), uintptr(len(samples)/channels)))
+		runtime.KeepAlive(samples)
 		if n < 0 {
 			// An underrun or a suspend, recovered from by preparing the
 			// device again.

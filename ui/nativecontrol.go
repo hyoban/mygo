@@ -1,205 +1,239 @@
 package ui
 
-import "github.com/egoist/mygo/internal/platform"
+import (
+	"slices"
 
-// NativeCheckbox creates a check box toggling *checked, with its title,
-// as the system draws one: AppKit's NSButton on macOS, at its own size.
-// Elsewhere, and without a window, it is a Checkbox. Changed reports a
-// click.
+	"github.com/egoist/mygo/internal/l10n"
+	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
+)
+
+// NativeCheckbox returns a check box toggling checked, with its title, as
+// the system draws one: AppKit's NSButton on macOS, at its own size.
+// Elsewhere, and without a window, it is a Checkbox. OnChange runs as the
+// user clicks it.
 //
-//	ui.NativeCheckbox(c, &app.sync, "Sync across devices")
-func coreNativeCheckbox(c *context, checked *bool, title string) *node {
-	e, b := nativeControlNode(c, platform.ControlCheckbox)
-	if e == nil {
-		return coreCheckbox(c, checked, title)
+//	ui.NativeCheckbox(app.sync, "Sync across devices")
+func NativeCheckbox(checked *Signal[bool], title string) Element {
+	c := here()
+	b := newNativeControl(c, platform.ControlCheckbox)
+	if b == nil {
+		return Checkbox(checked, title)
 	}
-	b.checked = checked
-	b.n.SetCheckbox(title, *checked)
-	b.fit(e)
-	e.label = title
-	return e
+	b.el.Label(title)
+	b.changed = func() { setByUser(b.e, b.el.id, checked, b.n.Checked()) }
+	follow(func() {
+		b.n.SetCheckbox(title, checked.Get())
+		b.fit()
+	})
+	return b.el
 }
 
-// NativePopUpButton creates a pop-up button choosing one of options into
-// *selected, as the system draws one: AppKit's NSPopUpButton on macOS, at
+// NativePopUpButton returns a pop-up button choosing one of options into
+// selected, as the system draws one: AppKit's NSPopUpButton on macOS, at
 // its own size unless given a width. Elsewhere, and without a window, it
-// is a Select. Changed reports a new choice.
+// is a Select. OnChange runs as the user chooses. Name it with Label.
 //
-//	ui.NativePopUpButton(c, &app.plan, []string{"Free", "Pro", "Team"})
-func coreNativePopUpButton(c *context, selected *string, options []string) *node {
-	e, b := nativeControlNode(c, platform.ControlPopUp)
-	if e == nil {
-		return coreSelect(c, selected, options)
+//	ui.NativePopUpButton(app.plan, []string{"Free", "Pro", "Team"}).Label("Plan")
+func NativePopUpButton[V ListValue[string]](selected *Signal[string], options V) Element {
+	c := here()
+	b := newNativeControl(c, platform.ControlPopUp)
+	if b == nil {
+		return Select(selected, options)
 	}
-	b.selected, b.options = selected, options
-	at := -1
-	for i, o := range options {
-		if o == *selected {
-			at = i
+	read := listReader[string](options)
+	var items []string
+	b.changed = func() {
+		if i := b.n.Selected(); i >= 0 && i < len(items) {
+			setByUser(b.e, b.el.id, selected, items[i])
 		}
 	}
-	b.n.SetItems(options, at)
-	b.fit(e)
-	return e
+	follow(func() {
+		items = read()
+		b.n.SetItems(items, slices.Index(items, selected.Get()))
+		b.fit()
+	})
+	return b.el
 }
 
-// NativeTextField creates a field of text editing *text, as the system
-// draws one: AppKit's NSTextField on macOS, placeholder showing while it
-// is empty, at its own height and as wide as it is given. Elsewhere, and
-// without a window, it is a TextInput. Changed reports an edit.
-//
-//	ui.NativeTextField(c, &app.name, "Name").Width(220)
-func coreNativeTextField(c *context, text *string, placeholder string) *node {
-	e, b := nativeControlNode(c, platform.ControlTextField)
-	if e == nil {
-		return coreTextInput(c, text).Placeholder(placeholder)
+// NativeFieldElement is a NativeTextField or a NativeSearchField.
+type NativeFieldElement struct {
+	Element
+	b *nativeControl
+	// drawn is the field of MyGo's own where the system has none.
+	drawn *TextInputElement
+}
+
+// Placeholder shows v while the field is empty.
+func (f *NativeFieldElement) Placeholder[V StringValue](v V) *NativeFieldElement {
+	if f.drawn != nil {
+		f.drawn.Placeholder(v)
+		return f
 	}
-	b.text = text
-	b.n.SetText(*text, placeholder)
+	bindString(v, func(s string) {
+		f.b.placeholder = s
+		f.b.n.SetText(f.b.text(), s)
+	})
+	return f
+}
+
+// Label names the field for assistive technology.
+func (f *NativeFieldElement) Label[V StringValue](v V) *NativeFieldElement {
+	f.Element.Label(v)
+	if f.b != nil {
+		bindString(v, f.b.n.SetLabel)
+	}
+	return f
+}
+
+// OnChange runs fn after the user edits the text.
+func (f *NativeFieldElement) OnChange(fn func()) *NativeFieldElement {
+	f.Element.OnChange(fn)
+	return f
+}
+
+// Style styles the field, as Element.Style.
+func (f *NativeFieldElement) Style(attrs ...style.Attr) *NativeFieldElement {
+	f.Element.Style(attrs...)
+	return f
+}
+
+// OnFieldKey hears the keys the field has no use for, as the list it
+// filters takes them: KeyDown, KeyUp, KeyEnter, and KeyEscape while a
+// search field is empty (with text, Escape clears it). fn reports whether
+// it took the key.
+func (f *NativeFieldElement) OnFieldKey(fn func(key Key) bool) *NativeFieldElement {
+	if f.drawn != nil {
+		f.drawn.OnTextKey(func(k TextKey) bool {
+			switch {
+			case k.Mods != 0:
+			case k.Key == KeyDown, k.Key == KeyUp, k.Key == KeyEnter, k.Key == KeyEscape && f.drawn.ed.text == "":
+				return fn(k.Key)
+			}
+			return false
+		})
+		return f
+	}
+	f.b.onKey = fn
+	return f
+}
+
+// NativeTextField returns a field of text editing text, as the system
+// draws one: AppKit's NSTextField on macOS, at its own height and 160 DIPs
+// wide unless given a width. Elsewhere, and without a window, it is a
+// TextInput.
+//
+//	ui.NativeTextField(app.name).Placeholder("Name").Style(s.Width(220))
+func NativeTextField(text *Signal[string]) *NativeFieldElement {
+	c := here()
+	b := newNativeControl(c, platform.ControlTextField)
+	if b == nil {
+		in := TextInput(text)
+		return &NativeFieldElement{Element: in.Element, drawn: in}
+	}
 	_, h := b.n.FittingSize()
-	e.width, e.height = px(160), px(float32(h))
-	e.label = placeholder
-	return e
+	b.el.baseStyle(style.AlignSelf(style.Start), style.NoShrink(true), style.Width(160), style.Height(float32(h)))
+	return nativeField(b, text)
 }
 
-// nativeControlNode makes the element showing a control of the kind, and
-// the control, kept in the element's state: nil, nil where the window has
-// none.
-func nativeControlNode(c *context, kind platform.ControlKind) (*node, *nativeControl) {
-	surface := controlSurface(c)
-	if surface == nil {
-		return nil, nil
+// NativeSearchField returns a field for searching, editing query, as the
+// system draws one: AppKit's NSSearchField on macOS, with its magnifying
+// glass and button clearing it, which handles the keyboard while it has
+// it, as a web view's page does (see WebView). It shows at its own height
+// in the middle of the element, which takes that height unless given one.
+// Elsewhere, and without a window, it is a SearchField.
+//
+//	ui.NativeSearchField(app.query).Placeholder("Filter").OnFieldKey(func(k ui.Key) bool {
+//		if k == ui.KeyDown {
+//			files.Focus()
+//		}
+//		return k == ui.KeyDown
+//	})
+func NativeSearchField(query *Signal[string]) *NativeFieldElement {
+	c := here()
+	b := newNativeControl(c, platform.ControlSearchField)
+	if b == nil {
+		in := SearchField(query)
+		return &NativeFieldElement{Element: in.Element, drawn: in}
 	}
-	e := c.newElement(kindBox)
-	b := e.st.control
-	if b == nil || b.rt != c.rt || b.kind != kind {
-		if b != nil {
-			b.n.Close()
-		}
-		b = newNativeControl(c.rt, surface, kind)
-		e.st.control = b
-	}
-	b.show(e)
-	return e, b
+	_, h := b.n.FittingSize()
+	b.el.baseStyle(style.AlignSelf(style.Stretch), style.NoShrink(true), style.Height(float32(h)))
+	f := nativeField(b, query)
+	return f.Placeholder(l10n.Search)
 }
 
-// controlSurface returns the window's surface showing controls of the
-// system's, nil for none.
-func controlSurface(c *context) platform.ControlSurface {
-	s, _ := c.rt.host.nativeViews().(platform.ControlSurface)
-	return s
-}
-
-func newNativeControl(rt *engine, surface platform.ControlSurface, kind platform.ControlKind) *nativeControl {
-	b := &nativeControl{rt: rt, kind: kind}
-	b.n = surface.NewControl(kind, b)
-	return b
-}
-
-// show makes e the element showing the control, changed if the user
-// changed the value since the last frame.
-func (b *nativeControl) show(e *node) {
-	if b.changed {
-		b.changed = false
-		e.st.markChanged()
-	}
-	e.native = b
-	e.flags |= flagFocusable | flagOwnRing
-	b.id = e.id
-	if !containsView(b.rt.lists, b) {
-		b.rt.lists = append(b.rt.lists, b)
-	}
+// nativeField has b edit text.
+func nativeField(b *nativeControl, text *Signal[string]) *NativeFieldElement {
+	b.text = text.Peek
+	b.changed = func() { setByUser(b.e, b.el.id, text, b.n.Text()) }
+	follow(func() { b.n.SetText(text.Get(), b.placeholder) })
+	return &NativeFieldElement{Element: b.el, b: b}
 }
 
 // nativeControl is the system's control of a NativeCheckbox,
 // NativePopUpButton, NativeTextField or NativeSearchField, and its
 // handler.
 type nativeControl struct {
-	rt   *engine
-	kind platform.ControlKind
-	n    platform.Control
-	// The values the control edits, as the last frame bound them.
-	checked  *bool
-	selected *string
-	options  []string
-	text     *string
-	// onKey hears the keys a field passes on, nil for none.
-	onKey func(Key) bool
-	// changed tells that the user changed the value since the last frame.
-	changed bool
-	// id is the element showing the control, focused whether it had the
-	// focus after the last frame.
-	id      uint64
-	focused bool
+	e  *engine
+	el Element
+	n  platform.Control
+	// changed takes the value the user left the control with.
+	changed func()
+	// onKey hears the keys a field passes on, nil for none; text is the
+	// field's text, and placeholder what it shows while empty.
+	onKey       func(Key) bool
+	text        func() string
+	placeholder string
+	enabled     bool
+}
+
+// newNativeControl makes an element showing a control of the kind: nil,
+// making none, where the window has none.
+func newNativeControl(c *Context, kind platform.ControlKind) *nativeControl {
+	if c.e == nil {
+		return nil // outside a view, which the drawn control tells
+	}
+	surface, ok := c.e.systemSurface().(platform.ControlSurface)
+	if !ok {
+		return nil
+	}
+	b := &nativeControl{e: c.e, enabled: true}
+	b.el = c.add(kindBox)
+	b.n = surface.NewControl(kind, b)
+	c.e.showSystem(b.el.id, b.n).painted = func(p *Painter) {
+		if on := !p.Disabled(); on != b.enabled {
+			b.enabled = on
+			b.n.SetEnabled(on)
+		}
+	}
+	return b
 }
 
 // fit gives the element the control's own size.
-func (b *nativeControl) fit(e *node) {
+func (b *nativeControl) fit() {
+	if b.e.n(b.el.id).flags&flagRemoved != 0 {
+		return
+	}
 	w, h := b.n.FittingSize()
-	e.width, e.height = px(float32(w)), px(float32(h))
+	b.el.baseStyle(style.AlignSelf(style.Start), style.NoShrink(true), style.Width(float32(w)), style.Height(float32(h)))
 }
 
-func (b *nativeControl) native() platform.NativeView { return b.n }
-
-// sync gives the control the keyboard where the element took the focus,
-// and enables it as the element is.
-func (b *nativeControl) sync() {
-	rt := b.rt
-	focused := rt.focused == b.id
-	if focused && !b.focused {
-		b.n.Focus()
-	}
-	b.focused = focused
-	if s := rt.states[b.id]; s != nil {
-		b.n.SetEnabled(s.flags&flagDisabled == 0)
-	}
-}
-
+// Changed, Key and TabOut hear the control (platform.ControlHandler).
 func (b *nativeControl) Changed() {
-	switch b.kind {
-	case platform.ControlCheckbox:
-		if b.checked != nil {
-			*b.checked = b.n.Checked()
-		}
-	case platform.ControlPopUp:
-		if i := b.n.Selected(); b.selected != nil && i >= 0 && i < len(b.options) {
-			*b.selected = b.options[i]
-		}
-	case platform.ControlTextField, platform.ControlSearchField:
-		if b.text != nil {
-			*b.text = b.n.Text()
-		}
+	if b.el.node() != 0 {
+		b.e.handle(b.changed)
 	}
-	b.changed = true
-	b.rt.requestFrame()
 }
 
-func (b *nativeControl) Key(key platform.Key) bool {
-	if b.onKey == nil {
+func (b *nativeControl) Key(key platform.Key) (took bool) {
+	if b.onKey == nil || b.el.node() == 0 {
 		return false
 	}
-	var k Key
 	switch key {
-	case platform.KeyDown:
-		k = KeyDown
-	case platform.KeyUp:
-		k = KeyUp
-	case platform.KeyEnter:
-		k = KeyEnter
-	case platform.KeyEscape:
-		k = KeyEscape
-	default:
-		return false
+	case platform.KeyDown, platform.KeyUp, platform.KeyEnter, platform.KeyEscape:
+		b.e.handle(func() { took = b.onKey(Key(key)) })
 	}
-	took := b.onKey(k)
-	b.rt.requestFrame()
 	return took
 }
 
-func (b *nativeControl) TabOut(back bool) {
-	rt := b.rt
-	rt.focused = b.id
-	rt.moveFocus(back)
-	b.focused = rt.focused == b.id
-	rt.requestFrame()
-}
+func (b *nativeControl) TabOut(back bool) { b.e.tabFrom(b.el.id, b.el.gen, back) }

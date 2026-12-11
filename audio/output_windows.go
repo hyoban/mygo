@@ -5,6 +5,7 @@ package audio
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"syscall"
 	"time"
 	"unsafe"
@@ -33,7 +34,6 @@ var (
 	procCoCreateInstance      = ole32.NewProc("CoCreateInstance")
 	procCoTaskMemFree         = ole32.NewProc("CoTaskMemFree")
 	procCreateEventW          = kernel32.NewProc("CreateEventW")
-	procWaitForSingleObject   = kernel32.NewProc("WaitForSingleObject")
 	procCloseHandle           = kernel32.NewProc("CloseHandle")
 	comInitialized            bool
 	errDefaultDeviceChanged   = errors.New("audio: the default output changed")
@@ -67,21 +67,29 @@ const (
 	audclntStreamFlagsAutoConvert = 0x80000000
 	audclntStreamFlagsSRCQuality  = 0x08000000
 	waitObject0                   = 0
-	windowsFrames                 = sampleRate / 100 // per write: 10 ms
 )
 
 // comCall calls method i of the COM interface obj. Pointers converted to
-// uintptr in the call stay valid until it returns (go:uintptrescapes).
+// uintptr in the call stay valid until it returns (go:uintptrescapes),
+// which moves what they point to, and args, to the heap: write calls
+// syscall.SyscallN and method instead.
 //
 //go:uintptrescapes
 func comCall(obj uintptr, i int, args ...uintptr) uintptr {
-	vtbl := *(*uintptr)(native(obj))
-	fn := *(*uintptr)(unsafe.Add(native(vtbl), i*int(unsafe.Sizeof(uintptr(0)))))
 	var a [16]uintptr
 	a[0] = obj
 	n := copy(a[1:], args)
-	r, _, _ := syscall.SyscallN(fn, a[:n+1]...)
+	r, _, _ := syscall.SyscallN(method(obj, i), a[:n+1]...)
 	return r
+}
+
+// method returns the address of method i of the COM interface obj, to
+// call with syscall.SyscallN, obj first. SyscallN keeps pointers
+// converted to uintptr in its call valid without moving them to the heap
+// (go:uintptrkeepalive), so such a call allocates nothing.
+func method(obj uintptr, i int) uintptr {
+	vtbl := *(*uintptr)(native(obj))
+	return *(*uintptr)(unsafe.Add(native(vtbl), i*int(unsafe.Sizeof(uintptr(0)))))
 }
 
 // native converts a native address to a pointer.
@@ -129,23 +137,26 @@ func defaultID(enumerator uintptr) (string, error) {
 	return syscall.UTF16ToString(unsafe.Slice(p, n)), nil
 }
 
-func openDevice(ahead time.Duration) (device, int, error) {
+func openDevice(ahead time.Duration, rate int) (device, int, int, error) {
 	if !comInitialized {
+		// COM is initialized per thread: run's goroutine keeps this one.
+		runtime.LockOSThread()
 		// S_FALSE, already initialized, succeeds as well.
 		if hr, _, _ := procCoInitializeEx.Call(0, coinitMultithreaded); failed(hr) {
-			return nil, 0, hresult("CoInitializeEx", hr)
+			runtime.UnlockOSThread()
+			return nil, 0, 0, hresult("CoInitializeEx", hr)
 		}
 		comInitialized = true
 	}
 	d := &wasapiDevice{}
-	if err := d.open(ahead); err != nil {
+	if err := d.open(ahead, rate); err != nil {
 		d.close()
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
-	return d, windowsFrames, nil
+	return d, max(2, rate/100), rate, nil
 }
 
-func (d *wasapiDevice) open(ahead time.Duration) error {
+func (d *wasapiDevice) open(ahead time.Duration, rate int) error {
 	if hr, _, _ := procCoCreateInstance.Call(uintptr(unsafe.Pointer(&clsidMMDeviceEnumerator)), 0, clsctxAll,
 		uintptr(unsafe.Pointer(&iidIMMDeviceEnumerator)), uintptr(unsafe.Pointer(&d.enumerator))); failed(hr) {
 		return hresult("CoCreateInstance(MMDeviceEnumerator)", hr)
@@ -169,8 +180,8 @@ func (d *wasapiDevice) open(ahead time.Duration) error {
 	f := waveFormatExtensible{
 		formatTag:      waveFormatExtensibleTag,
 		channels:       channels,
-		samplesPerSec:  sampleRate,
-		avgBytesPerSec: sampleRate * channels * 4,
+		samplesPerSec:  uint32(rate),
+		avgBytesPerSec: uint32(rate * channels * 4),
 		blockAlign:     channels * 4,
 		bitsPerSample:  32,
 		size:           22,
@@ -208,9 +219,11 @@ func (d *wasapiDevice) open(ahead time.Duration) error {
 func (d *wasapiDevice) write(samples []float32) error {
 	n := uint32(len(samples) / channels)
 	deadline := time.Now().Add(time.Second)
+	// Called on every write: through syscall.SyscallN, not comCall, so
+	// padding and data stay on the stack.
 	for {
 		var padding uint32
-		if hr := comCall(d.client, 6, uintptr(unsafe.Pointer(&padding))); failed(hr) {
+		if hr, _, _ := syscall.SyscallN(method(d.client, 6), d.client, uintptr(unsafe.Pointer(&padding))); failed(hr) {
 			return hresult("IAudioClient.GetCurrentPadding", hr)
 		}
 		if padding <= d.frames && d.frames-padding >= n {
@@ -219,14 +232,14 @@ func (d *wasapiDevice) write(samples []float32) error {
 		if time.Now().After(deadline) {
 			return errAudioClientUnresponded
 		}
-		procWaitForSingleObject.Call(d.event, 100)
+		syscall.WaitForSingleObject(syscall.Handle(d.event), 100)
 	}
-	var p unsafe.Pointer
-	if hr := comCall(d.render, 3, uintptr(n), uintptr(unsafe.Pointer(&p))); failed(hr) {
+	var data unsafe.Pointer
+	if hr, _, _ := syscall.SyscallN(method(d.render, 3), d.render, uintptr(n), uintptr(unsafe.Pointer(&data))); failed(hr) {
 		return hresult("IAudioRenderClient.GetBuffer", hr)
 	}
-	copy(unsafe.Slice((*float32)(p), len(samples)), samples)
-	if hr := comCall(d.render, 4, uintptr(n), 0); failed(hr) {
+	copy(unsafe.Slice((*float32)(data), len(samples)), samples)
+	if hr, _, _ := syscall.SyscallN(method(d.render, 4), d.render, uintptr(n), 0); failed(hr) {
 		return hresult("IAudioRenderClient.ReleaseBuffer", hr)
 	}
 	// The default output changing (headphones plugged in, a choice in

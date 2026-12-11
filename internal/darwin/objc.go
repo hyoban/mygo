@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build darwin && !ios
 
 // Package darwin implements the macOS backend (AppKit + WKWebView) in pure
 // Go: Objective-C is driven through the runtime with purego, no cgo.
@@ -68,6 +68,8 @@ var (
 	msgKeyEvent        func(cls id, sel objc.SEL, typ uint, loc NSPoint, flags uint, ts float64, wn int, ctx id, chars, charsIgnoring id, repeat bool, keyCode uint16) id
 	msgDrawImage       func(obj id, sel objc.SEL, dst, src NSRect, op uint, fraction float64)
 	msgInitBitmap      func(obj id, sel objc.SEL, planes uintptr, width, height, bitsPerSample, samplesPerPixel int, alpha, planar bool, colorSpace id, bytesPerRow, bitsPerPixel int) id
+	msgInitTextTab     func(obj id, sel objc.SEL, alignment uint, location float64, options id) id
+	msgInitMenuTrack   func(obj id, sel objc.SEL, r NSRect, options uint, owner, info id) id
 	msgSetRateRange    func(obj id, sel objc.SEL, r caFrameRateRange)
 
 	blockCopy    func(block uintptr) uintptr
@@ -108,7 +110,6 @@ func load() {
 		libCF = mustDlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
 		libCG = mustDlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
 		libAppKit = mustDlopen("/System/Library/Frameworks/AppKit.framework/AppKit")
-		libWebKit = mustDlopen("/System/Library/Frameworks/WebKit.framework/WebKit")
 		libCarbon = mustDlopen("/System/Library/Frameworks/Carbon.framework/Carbon")
 		libCoreServices = mustDlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices")
 		// Optional frameworks, loaded so their classes are registered.
@@ -142,6 +143,8 @@ func load() {
 		purego.RegisterFunc(&msgSetRect, msgSendAddr)
 		purego.RegisterFunc(&msgDrawImage, msgSendAddr)
 		purego.RegisterFunc(&msgInitBitmap, msgSendAddr)
+		purego.RegisterFunc(&msgInitTextTab, msgSendAddr)
+		purego.RegisterFunc(&msgInitMenuTrack, msgSendAddr)
 		purego.RegisterFunc(&msgSetRateRange, msgSendAddr)
 		purego.RegisterFunc(&msgSetRectBool, msgSendAddr)
 		purego.RegisterFunc(&msgFloat, msgSendAddr)
@@ -150,6 +153,7 @@ func load() {
 		purego.RegisterFunc(&msgSize, msgSendAddr)
 		purego.RegisterFunc(&msgSetSize, msgSendAddr)
 		purego.RegisterFunc(&msgSuperSetSize, msgSendSuperAddr)
+		purego.RegisterFunc(&msgSuperFloat, msgSendSuperAddr)
 		purego.RegisterFunc(&msgSuperPoint, msgSendSuperAddr)
 		purego.RegisterFunc(&msgPoint, msgSendAddr)
 		purego.RegisterFunc(&msgSetPoint, msgSendAddr)
@@ -211,6 +215,9 @@ func class(name string) id {
 	if ok {
 		return c
 	}
+	if webKitClass(name) {
+		openWebKit()
+	}
 	c = id(objc.GetClass(name))
 	if c == 0 {
 		panic("mygo: Objective-C class " + name + " not found")
@@ -222,7 +229,15 @@ func class(name string) id {
 }
 
 // hasClass reports whether a class exists (for APIs of newer macOS versions).
-func hasClass(name string) bool { return objc.GetClass(name) != 0 }
+func hasClass(name string) bool {
+	if webKitClass(name) {
+		if !webViewBuilt {
+			return false
+		}
+		openWebKit()
+	}
+	return objc.GetClass(name) != 0
+}
 
 // send sends a message whose arguments are integers or pointers. Go
 // pointers converted in the call, as in uintptr(unsafe.Pointer(&x)), are

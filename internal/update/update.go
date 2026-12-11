@@ -15,7 +15,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
 )
 
@@ -25,6 +24,8 @@ type Manifest struct {
 	Version string `json:"version"`
 	// Notes are the release notes, in Markdown.
 	Notes string `json:"notes,omitempty"`
+	// Changelog holds notes of earlier releases, newest first.
+	Changelog ReleaseHistory `json:"changelog,omitempty"`
 	// Date is when the version was built, in RFC 3339 format.
 	Date string `json:"date,omitempty"`
 	// URL of the archive, its size in bytes and the Ed25519 signature of
@@ -142,8 +143,6 @@ func compareFields(a, b string) int {
 		if i < len(bf) {
 			y = bf[i]
 		}
-		xn, xerr := strconv.Atoi(x)
-		yn, yerr := strconv.Atoi(y)
 		switch {
 		case x == y:
 			continue
@@ -151,22 +150,59 @@ func compareFields(a, b string) int {
 			return -1
 		case y == "":
 			return 1
-		case xerr == nil && yerr == nil:
-			if xn < yn {
-				return -1
-			}
-			if xn > yn {
-				return 1
-			}
-		case xerr == nil:
-			return -1 // numbers sort before words
-		case yerr == nil:
-			return 1
-		default:
-			return strings.Compare(x, y)
 		}
+		// Semantic version numbers have no size limit. Compare decimal
+		// strings directly so a field too large for an int is still a
+		// number, both against another number and against a word.
+		xnum, ynum := decimal(x), decimal(y)
+		switch {
+		case xnum && ynum:
+			// Fields equal as numbers but written with different digits
+			// (leading zeros) still leave the later fields to compare.
+			if c := compareDecimal(x, y); c != 0 {
+				return c
+			}
+			continue
+		case xnum:
+			return -1 // numbers sort before words
+		case ynum:
+			return 1
+		}
+		// Identifiers with letters or hyphens compare in ASCII order.
+		return strings.Compare(x, y)
 	}
 	return 0
+}
+
+// decimal reports whether s is a non-empty string of decimal digits.
+func decimal(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// compareDecimal compares two strings of decimal digits numerically.
+func compareDecimal(a, b string) int {
+	a, b = strings.TrimLeft(a, "0"), strings.TrimLeft(b, "0")
+	if a == "" {
+		a = "0"
+	}
+	if b == "" {
+		b = "0"
+	}
+	if len(a) != len(b) {
+		if len(a) < len(b) {
+			return -1
+		}
+		return 1
+	}
+	return strings.Compare(a, b)
 }
 
 // WriteArchive writes the entries of dir (files, directories and symbolic
@@ -229,16 +265,33 @@ func WriteArchive(w io.Writer, dir string, entries []string) error {
 	return gz.Close()
 }
 
+// MaxUnpackedSize is the most an update archive may unpack to: more is
+// refused, so that a small archive that inflates without end cannot fill
+// the disk.
+var MaxUnpackedSize int64 = 8 << 30
+
 // ExtractArchive unpacks an archive of WriteArchive into dir. It refuses
-// entries outside dir, links pointing out of it and anything but files,
-// directories and symbolic links.
+// entries outside dir, links pointing out of it, anything but files,
+// directories and symbolic links, and more than MaxUnpackedSize bytes.
+// It writes through an os.Root of dir, so that no entry reaches outside it
+// through a link another entry made, as a check of each link's text alone
+// would let a chain of them do.
 func ExtractArchive(r io.Reader, dir string) error {
 	gz, err := gzip.NewReader(r)
 	if err != nil {
 		return err
 	}
 	defer gz.Close()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	tr := tar.NewReader(gz)
+	var written int64
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -251,22 +304,26 @@ func ExtractArchive(r io.Reader, dir string) error {
 		if !fs.ValidPath(name) || name == "." {
 			return fmt.Errorf("invalid path in update archive: %q", hdr.Name)
 		}
-		target := filepath.Join(dir, filepath.FromSlash(name))
+		target := filepath.FromSlash(name)
 		mode := fs.FileMode(hdr.Mode).Perm()
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0o755); err != nil {
+			if err := root.MkdirAll(target, 0o755); err != nil {
 				return err
 			}
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			if err := root.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err
 			}
-			f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode|0o200)
+			f, err := root.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode|0o200)
 			if err != nil {
 				return err
 			}
-			_, err = io.Copy(f, tr)
+			n, err := io.Copy(f, io.LimitReader(tr, MaxUnpackedSize-written+1))
+			written += n
+			if err == nil && written > MaxUnpackedSize {
+				err = fmt.Errorf("update archive unpacks to more than %d bytes", MaxUnpackedSize)
+			}
 			if err == nil {
 				err = f.Chmod(mode)
 			}
@@ -281,47 +338,14 @@ func ExtractArchive(r io.Reader, dir string) error {
 			if path.IsAbs(hdr.Linkname) || !fs.ValidPath(resolved) {
 				return fmt.Errorf("update archive link %q points outside the app", hdr.Name)
 			}
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			if err := root.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err
 			}
-			if err := os.Symlink(hdr.Linkname, target); err != nil {
+			if err := root.Symlink(hdr.Linkname, target); err != nil {
 				return err
 			}
 		default:
 			return fmt.Errorf("unsupported entry in update archive: %q", hdr.Name)
 		}
 	}
-}
-
-// ReleaseNotes returns the section of a Markdown changelog under the
-// "## <version>" heading, or "## [<version>]" as in Keep a Changelog (a date
-// or other text may follow the version), or "" when there is none.
-func ReleaseNotes(changelog, version string) string {
-	var notes []string
-	in := false
-	version = strings.TrimPrefix(version, "v")
-	for _, line := range strings.Split(strings.ReplaceAll(changelog, "\r\n", "\n"), "\n") {
-		if rest, ok := strings.CutPrefix(line, "## "); ok {
-			if in {
-				break
-			}
-			fields := strings.Fields(rest)
-			in = len(fields) > 0 && strings.TrimPrefix(headingVersion(fields[0]), "v") == version
-			continue
-		}
-		if in {
-			notes = append(notes, line)
-		}
-	}
-	return strings.TrimSpace(strings.Join(notes, "\n"))
-}
-
-// headingVersion returns the version a changelog heading starts with, from
-// "1.2.0", or from "[1.2.0]" and "[1.2.0](link)" as Keep a Changelog and
-// release tools write it.
-func headingVersion(s string) string {
-	if rest, ok := strings.CutPrefix(s, "["); ok {
-		s, _, _ = strings.Cut(rest, "]")
-	}
-	return s
 }

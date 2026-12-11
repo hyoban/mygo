@@ -1177,6 +1177,57 @@ func TestShaderWideUniforms(t *testing.T) {
 	}
 }
 
+// A shader's effect painting quads (scene.EffectOp.Instances) builds one
+// batch, an instance for each quad that draws: its rectangle, rounded by
+// the op's radii, its data in the slots of an effect's parameters, zero
+// beyond, and its size, 2 and its index in Grad.
+func TestShaderInstances(t *testing.T) {
+	fx := &scene.Effect{Name: "shader", Shader: &scene.ShaderLayout{Lanes: []int32{0}, Size: 16}}
+	const n = scene.InstanceHead + scene.MaxInstanceData
+	var words []uint32
+	for i, q := range []scene.Rect{{X: 2, Y: 4, W: 10, H: 6}, {}, {X: 20, Y: 4, W: 8, H: 30}} {
+		vals := []float32{q.X, q.Y, q.W, q.H, q.W / 2, q.H / 2}
+		for k := range scene.MaxInstanceData {
+			vals = append(vals, float32(100*i+k))
+		}
+		for _, v := range vals {
+			words = append(words, math.Float32bits(v))
+		}
+	}
+	s := &scene.Scene{Width: 40, Height: 40,
+		Ops:     []scene.Op{{Kind: scene.OpEffect, Rect: scene.Rect{X: 2, Y: 4, W: 26, H: 30}, Radii: [4]float32{4, 4, 4, 4}, Opacity: 0.5}},
+		Effects: []scene.EffectOp{{Effect: fx, Uniforms: []uint32{1}, Instances: words, InstanceWords: n}}}
+	EnableInstances()
+	var b Builder
+	b.Build(s, func(*scene.Image) uintptr { return 1 })
+	if len(b.Batches) != 1 || b.Batches[0].Count != 2 || b.Batches[0].Effect != fx || b.Batches[0].Shader != &s.Effects[0] {
+		t.Fatalf("batches %+v, want one of the effect, of 2 instances", b.Batches)
+	}
+	for k, c := range []struct {
+		index int
+		rect  scene.Rect
+		radii float32
+	}{{0, scene.Rect{X: 2, Y: 4, W: 10, H: 6}, 3}, {2, scene.Rect{X: 20, Y: 4, W: 8, H: 30}, 4}} {
+		in := b.Instances[k]
+		if in.Rect != [4]float32{c.rect.X, c.rect.Y, c.rect.W, c.rect.H} || in.Radii != [4]float32{c.radii, c.radii, c.radii, c.radii} {
+			t.Errorf("quad %d: rect %v radii %v, want %v rounded by %v", c.index, in.Rect, in.Radii, c.rect, c.radii)
+		}
+		for j, slot := range [][4]float32{in.Inner, in.Color, in.Color2, in.Border} {
+			for l, v := range slot {
+				if want := float32(100*c.index + 4*j + l); v != want {
+					t.Errorf("quad %d: data %d is %v, want %v", c.index, 4*j+l, v, want)
+				}
+			}
+		}
+		if want := [4]float32{c.rect.W / 2, c.rect.H / 2, 2, float32(c.index)}; in.Grad != want {
+			t.Errorf("quad %d: Grad %v, want %v", c.index, in.Grad, want)
+		}
+		if in.Params != [4]float32{6, 0, 1, 0.5} {
+			t.Errorf("quad %d: Params %v, want an effect's at opacity 0.5", c.index, in.Params)
+		}
+	}
+}
+
 // Boxes that translations move build the instances and batches of the same
 // boxes placed without transforms: the shaders' own classes, not the
 // general one.
@@ -1348,6 +1399,76 @@ func TestCornerSplitPaysForItsDrawCalls(t *testing.T) {
 		if len(split.Instances) != c.instances || len(split.Batches) != c.batches {
 			t.Errorf("%s: %d instances in %d batches, want %d in %d", c.name, len(split.Instances), len(split.Batches), c.instances, c.batches)
 		}
+	}
+}
+
+func TestScaledClipStaysInTheShader(t *testing.T) {
+	// A card that shrinks as a drawer slides in, its content scaled with
+	// it, the rounded cells in it among that content (#3340): the cells'
+	// clips cut in the shader as rectangles of the frame, rather than
+	// with masks rasterized anew on each frame of the animation.
+	r4 := func(v float32) [4]float32 { return [4]float32{v, v, v, v} }
+	card := scene.Rect{X: 40, Y: 30, W: 320, H: 240}
+	var b Builder
+	defer b.Release()
+	for frame := range 20 {
+		k := 1 - 0.29*float32(frame)/19
+		m := scene.Translation(card.X, card.Y).Mul(scene.Scaling(k, k)).Mul(scene.Translation(-card.X, -card.Y))
+		cell := scene.Rect{X: 70, Y: 60, W: 120, H: 80}
+		s := &scene.Scene{Width: 400, Height: 300, Ops: []scene.Op{
+			{Kind: scene.OpPushClip, Rect: card, Radii: r4(16)},
+			{Kind: scene.OpFill, Rect: card, Color: scene.Color{R: 250, G: 250, B: 250, A: 255}, Transform: m},
+			{Kind: scene.OpPushClip, Rect: cell, Radii: r4(10), Transform: m},
+			{Kind: scene.OpFill, Rect: scene.Rect{X: 60, Y: 50, W: 200, H: 40}, Color: scene.Color{B: 200, A: 255}, Transform: m},
+			{Kind: scene.OpPopClip},
+			{Kind: scene.OpPopClip},
+		}}
+		masks := 0
+		b.Build(s, func(*scene.Image) uintptr { masks++; return 1 })
+		if masks != 0 {
+			t.Fatalf("frame %d: %d clip masks for a clip scaled with its element", frame, masks)
+		}
+		want := m.Bounds(cell)
+		if in := b.Instances[len(b.Instances)-1]; in.Transform1[3] != 0 || in.Clip != [4]float32{want.X, want.Y, want.W, want.H} ||
+			in.ClipRadii != r4(10*k) {
+			t.Fatalf("frame %d: clip %v radii %v, mask mode %v; want %v", frame, in.Clip, in.ClipRadii, in.Transform1[3], want)
+		}
+	}
+}
+
+func TestScaledSquareClipSharesTheDrawing(t *testing.T) {
+	// A square cell against the edge of a rounded card with fractional
+	// edges, both in content an animation scales: the cell cuts in the
+	// shader in the coordinates of the drawing it shares its transform
+	// with, within the card's mask, which stays as it was, rather than
+	// with a mask of both made anew on each frame (#3340).
+	card := scene.Rect{X: 40.5, Y: 30.5, W: 320, H: 240}
+	cell := scene.Rect{X: 40.5, Y: 80, W: 150, H: 60}
+	var b Builder
+	defer b.Release()
+	type version struct {
+		image   *scene.Image
+		version uint64
+	}
+	rasterized := map[version]bool{}
+	for frame := 1; frame <= 20; frame++ {
+		k := 1 - 0.29*float32(frame)/20
+		m := scene.Translation(card.X, card.Y).Mul(scene.Scaling(k, k)).Mul(scene.Translation(-card.X, -card.Y))
+		s := &scene.Scene{Width: 400, Height: 300, Ops: []scene.Op{
+			{Kind: scene.OpPushClip, Rect: card, Radii: [4]float32{16, 16, 16, 16}},
+			{Kind: scene.OpFill, Rect: card, Color: scene.Color{R: 250, G: 250, B: 250, A: 255}, Transform: m},
+			{Kind: scene.OpPushClip, Rect: cell, Transform: m},
+			{Kind: scene.OpFill, Rect: scene.Rect{X: 30, Y: 70, W: 200, H: 40}, Color: scene.Color{B: 200, A: 255}, Transform: m},
+			{Kind: scene.OpPopClip},
+			{Kind: scene.OpPopClip},
+		}}
+		b.Build(s, func(img *scene.Image) uintptr { rasterized[version{img, img.Version()}] = true; return 1 })
+		if in := b.Instances[len(b.Instances)-1]; in.Transform1[3] != 2 || in.Clip != [4]float32{cell.X, cell.Y, cell.W, cell.H} {
+			t.Fatalf("frame %d: clip %v, mask mode %v; want the cell in the drawing's coordinates", frame, in.Clip, in.Transform1[3])
+		}
+	}
+	if len(rasterized) != 1 {
+		t.Fatalf("rasterized %d clip masks in 20 frames of the scale, want the card's once", len(rasterized))
 	}
 }
 

@@ -41,7 +41,9 @@ func (s *memSource) read(dst []float32) (int, bool) {
 	return n / s.channels, false
 }
 
-func (s *memSource) seek(frame int64) {
+func (s *memSource) err() error { return nil }
+
+func (s *memSource) seek(frame int64, _ bool) {
 	s.pos = int(min(frame*int64(s.channels), int64(len(s.samples))))
 }
 
@@ -50,49 +52,56 @@ func (s *memSource) setLoop(loop bool, start, end int64) {
 }
 func (s *memSource) close() {}
 
+// decodeFrames is how many frames a stream's decoder decodes at a time.
+const decodeFrames = 2048
+
 // A stream decodes ahead of a voice on a goroutine of its own, into a ring
-// the voice reads without waiting.
+// the voice reads without waiting. The decoder fills the ring and sleeps
+// until a quarter of it is free, waking a few times a second.
 type stream struct {
 	d        Decoder
 	channels int // of d
 	keep     int // channels kept: 1 or 2
 
-	mu     sync.Mutex
-	cond   sync.Cond
-	ring   []float32 // frames of keep channels
-	r, n   int       // where the next sample is read, and how many there are
-	loop   bool
-	start  int64 // the frames looped, end 0 for all
-	end    int64
-	pos    int64 // the frame d decodes next
-	wrap   bool  // d decoded to the loop's end: it goes on from its start
-	atEOF  bool  // d reached its end
-	seekTo int64 // where to seek d next, or -1
-	gen    int   // counts seeks, to drop what was decoded before one
-	closed bool
+	mu        sync.Mutex
+	cond      sync.Cond
+	ring      []float32 // frames of keep channels
+	r, n      int       // where the next sample is read, and how many there are
+	loop      bool
+	start     int64 // the frames looped, end 0 for all
+	end       int64
+	pos       int64 // the frame d decodes next
+	wrap      bool  // d decoded to the loop's end: it goes on from its start
+	atEOF     bool  // d reached its end
+	decodeErr error // the first non-EOF error from d
+	seekTo    int64 // where to seek d next, or -1
+	clearErr  bool  // whether that seek is an explicit seek that clears errors
+	gen       int   // counts seeks, to drop what was decoded before one
+	closed    bool
+	full      bool // the decoder sleeps until a quarter of the ring is free
 }
 
 func newStream(d Decoder) *stream {
 	ch := max(d.Channels(), 1)
 	s := &stream{d: d, channels: ch, keep: min(ch, 2), seekTo: -1}
 	s.cond.L = &s.mu
-	// About a second ahead.
-	frames := max(d.SampleRate(), 4096)
+	// About a second ahead, and a quarter holds what the decoder decodes.
+	frames := max(d.SampleRate(), 4*decodeFrames)
 	s.ring = make([]float32, frames*s.keep)
 	go s.decode()
 	return s
 }
 
 func (s *stream) decode() {
-	buf := make([]float32, 2048*s.channels)
+	buf := make([]float32, decodeFrames*s.channels)
 	var kept []float32
 	if s.keep != s.channels {
-		kept = make([]float32, 2048*s.keep)
+		kept = make([]float32, decodeFrames*s.keep)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for {
-		for !s.closed && s.seekTo < 0 && !s.wrap && (s.atEOF && !s.loop || len(s.ring)-s.n < 2048*s.keep) {
+		for !s.closed && s.seekTo < 0 && !s.wrap && (s.atEOF && !s.loop || s.full) {
 			s.cond.Wait()
 		}
 		if s.closed {
@@ -103,21 +112,31 @@ func (s *stream) decode() {
 		}
 		if s.seekTo >= 0 || s.wrap || s.atEOF {
 			// A seek, or a loop back to its start.
+			clearErr := s.seekTo >= 0 && s.clearErr
 			to := s.seekTo
 			if to < 0 {
 				to = s.start
 			}
-			s.seekTo, s.wrap = -1, false
+			s.seekTo, s.clearErr, s.wrap = -1, false, false
 			gen := s.gen
 			s.mu.Unlock()
 			err := s.d.SetPosition(to)
 			s.mu.Lock()
 			if gen == s.gen {
 				// Where it cannot go, the stream ends.
+				if err == nil && clearErr {
+					s.decodeErr = nil
+				} else if err != io.EOF && s.decodeErr == nil {
+					s.decodeErr = err
+				}
 				s.atEOF = err != nil
 				s.loop = s.loop && err == nil
 				s.pos = to
 			}
+			continue
+		}
+		if len(s.ring)-s.n < decodeFrames*s.keep {
+			s.full = true
 			continue
 		}
 		gen := s.gen
@@ -152,13 +171,25 @@ func (s *stream) decode() {
 		}
 		if err != nil || n == 0 {
 			// The end, or an error, which ends the stream as well.
+			if err != nil && err != io.EOF && s.decodeErr == nil {
+				s.decodeErr = err
+			}
 			s.atEOF = true
 			if err != io.EOF && err != nil || n == 0 && err == nil {
 				// A decoder that fails or makes no progress loops no more.
 				s.loop = false
+				if err != nil && err != io.EOF {
+					s.wrap = false
+				}
 			}
 		}
 	}
+}
+
+func (s *stream) err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.decodeErr
 }
 
 func (s *stream) read(dst []float32) (int, bool) {
@@ -173,20 +204,23 @@ func (s *stream) read(dst []float32) (int, bool) {
 		s.r = (s.r + c) % len(s.ring)
 		s.n -= c
 	}
-	if got > 0 {
+	if s.full && len(s.ring)-s.n >= len(s.ring)/4 {
+		s.full = false
 		s.cond.Signal()
 	}
 	ended := got < len(dst)/s.keep*s.keep && s.n == 0 && s.atEOF && !s.loop && s.seekTo < 0
 	return got / s.keep, ended
 }
 
-func (s *stream) seek(frame int64) {
+func (s *stream) seek(frame int64, clearErr bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.seekTo = frame
+	s.clearErr = clearErr
 	s.atEOF, s.wrap = false, false
 	s.r, s.n = 0, 0
 	s.gen++
+	s.full = false
 	s.cond.Signal()
 }
 
@@ -195,7 +229,7 @@ func (s *stream) setLoop(loop bool, start, end int64) {
 	defer s.mu.Unlock()
 	if s.wrap && !loop {
 		// Looping no more at its end: from there, where it decoded past.
-		s.wrap, s.seekTo = false, s.end
+		s.wrap, s.seekTo, s.clearErr = false, s.end, false
 	}
 	s.loop, s.start, s.end = loop, start, end
 	s.cond.Signal()

@@ -216,6 +216,13 @@ func (e *embed) leave() {
 	send(e.s.w.win, "makeFirstResponder:", uintptr(e.s.view))
 }
 
+// Blur gives the content the keyboard back where the view has it.
+func (e *embed) Blur() {
+	if e.hasFocus() {
+		e.leave()
+	}
+}
+
 // closeEmbed takes the clip view out and the view out of the surface's.
 func (e *embed) closeEmbed(v embedder) {
 	if e.hasFocus() {

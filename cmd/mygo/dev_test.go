@@ -230,6 +230,7 @@ func TestDevLaunchInheritedOutput(t *testing.T) {
 }
 
 func TestWatcher(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	// put writes a file in dir at once, as editors save files: the watcher
 	// must not see it, or the directories made for it, half written, which
@@ -382,6 +383,7 @@ func TestReadDir(t *testing.T) {
 func TestListBuildInputs(t *testing.T) {
 	root, _ := filepath.Abs("../..")
 	c := &Config{root: root, Main: "./cmd/mygo", Icon: "icon.png", Resources: []string{"notes"},
+		IOS:   IOS{DarkIcon: "art/dark.png", TintedIcon: "art/tinted.png"},
 		MacOS: MacOS{Entitlements: "app.plist", HelperEntitlements: map[string]string{"bin/tool": "tool.plist"}}}
 	in, err := listBuildInputs(c)
 	if err != nil {
@@ -396,6 +398,7 @@ func TestListBuildInputs(t *testing.T) {
 		}
 	}
 	for _, f := range []string{filepath.Join(root, "go.mod"), filepath.Join(root, "mygo.json"), filepath.Join(root, "icon.png"),
+		filepath.Join(root, "art", "dark.png"), filepath.Join(root, "art", "tinted.png"),
 		filepath.Join(root, "app.plist"), filepath.Join(root, "tool.plist")} {
 		if !slices.Contains(in.files, f) {
 			t.Errorf("files lacks %s: %q", f, in.files)
@@ -503,6 +506,7 @@ func TestDevConfig(t *testing.T) {
 // The development app wears the icon's -dev sibling, when it exists, which
 // does not ship among the resources.
 func TestDevIcon(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{
 		"mygo.json":          `{"name": "Todo"}`,
@@ -539,5 +543,57 @@ func TestDevIcon(t *testing.T) {
 	}
 	if d := devConfig(c); d.Icon != "art/logo-dev.png" {
 		t.Errorf("dev icon %q, want art/logo-dev.png", d.Icon)
+	}
+}
+
+func TestDevDesktopEntry(t *testing.T) {
+	data := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", data)
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"icon.png": string(defaultIcon()), "icon-dev.png": string(defaultIcon())})
+	c := &Config{root: dir, Name: "Desk Test", Identifier: "com.example.desk", Icon: "icon.png", URLSchemes: []string{"desk"}}
+	c.applyDefaults()
+	dc := devConfig(c)
+	exe := filepath.Join(dir, "my build", "desk-test-dev")
+	s := &devSession{root: dir}
+	if err := s.installDesktopEntry(dc, exe); err != nil {
+		t.Fatal(err)
+	}
+	icon := exe + ".png"
+	entry := filepath.Join(data, "applications", "desk-test-dev.desktop")
+	b, err := os.ReadFile(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Name=Desk Test Dev\n", "Exec=\"" + strings.ReplaceAll(exe, `\`, `\\\\`) + "\"\n", "Icon=" + icon + "\n", "StartupWMClass=desk-test-dev\n", "NoDisplay=true\n"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("the entry has no %q:\n%s", want, b)
+		}
+	}
+	if strings.Contains(string(b), "MimeType=") {
+		t.Errorf("the entry claims the app's URLs:\n%s", b)
+	}
+	if _, err := os.Stat(icon); err != nil {
+		t.Fatal(err)
+	}
+
+	old := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, f := range []string{icon, entry} {
+		if err := os.Chtimes(f, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.installDesktopEntry(dc, exe); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{icon, entry} {
+		if st, err := os.Stat(f); err != nil || !st.ModTime().Equal(old) {
+			t.Errorf("%s was written again", f)
+		}
+	}
+
+	s.removeDesktopEntry()
+	if _, err := os.Stat(entry); !os.IsNotExist(err) {
+		t.Errorf("%s is left: %v", entry, err)
 	}
 }

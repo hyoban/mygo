@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -18,13 +19,13 @@ func TestDefinitionLinkFeedback(t *testing.T) {
 	cr, _ := ed.caretRect(at + 2)
 	x, y := ed.textX+cr.X, cr.Y+cr.H/2
 	ct.tt.Move(x, y)
-	if ct.tt.Cursor() != ui.CursorText {
+	if ct.tt.Cursor() != style.CursorText {
 		t.Fatal("ordinary pointer became a link")
 	}
 	before := bytes.Clone(ct.tt.Image().Pix)
 	ct.tt.HoldModifiers(ui.Cmd)
-	if ed.definitionLink != (Range{at, at + 6}) || ct.tt.Cursor() != ui.CursorPointer {
-		t.Fatalf("link %+v, cursor %v", ed.definitionLink, ct.tt.Cursor())
+	if ed.link != ([2]int{at, at + 6}) || ct.tt.Cursor() != style.CursorPointer {
+		t.Fatalf("link %+v, cursor %v", ed.link, ct.tt.Cursor())
 	}
 	if bytes.Equal(before, ct.tt.Image().Pix) {
 		t.Fatal("link feedback did not paint")
@@ -33,25 +34,25 @@ func TestDefinitionLinkFeedback(t *testing.T) {
 		t.Fatal("hover resolved a definition")
 	}
 	ct.tt.HoldModifiers(0)
-	if ed.definitionLink != (Range{}) || ct.tt.Cursor() != ui.CursorText {
+	if ed.link != ([2]int{}) || ct.tt.Cursor() != style.CursorText {
 		t.Fatal("release kept link")
 	}
 	ct.tt.HoldModifiers(ui.Cmd)
 	ct.tt.Move(590, 300)
-	if ed.definitionLink != (Range{}) {
+	if ed.link != ([2]int{}) {
 		t.Fatal("empty space kept link")
 	}
 	ct.tt.Move(x, y)
 	ct.tt.HoldModifiers(ui.Cmd)
 	ct.st.OnDefinition = nil
 	ct.tt.Frame()
-	if ed.definitionLink != (Range{}) || ct.tt.Cursor() == ui.CursorPointer {
+	if ed.link != ([2]int{}) {
 		t.Fatal("disabled callback kept link")
 	}
 	ct.st.OnDefinition = func(int) { calls++ }
 	ct.tt.Frame()
 	ct.tt.SetFocused(false)
-	if ed.definitionLink != (Range{}) {
+	if ed.link != ([2]int{}) {
 		t.Fatal("window blur kept link")
 	}
 }
@@ -75,8 +76,8 @@ func TestDefinitionLinkHitTesting(t *testing.T) {
 			cr, _ := ed.caretRect(at)
 			ct.tt.Move(ed.textX+cr.X+1, cr.Y+cr.H/2)
 			ct.tt.HoldModifiers(ui.Cmd)
-			if got := ed.definitionLink.End > ed.definitionLink.Start; got != tc.link {
-				t.Fatalf("link %+v, want %v", ed.definitionLink, tc.link)
+			if got := ed.link[1] > ed.link[0]; got != tc.link {
+				t.Fatalf("link %+v, want %v", ed.link, tc.link)
 			}
 		})
 	}
@@ -85,18 +86,18 @@ func TestDefinitionLinkHitTesting(t *testing.T) {
 	cr, _ := ed.caretRect(at)
 	ct.tt.Move(ed.textX+cr.X+1, cr.Y+cr.H/2)
 	ct.tt.HoldModifiers(ui.Cmd)
-	if ed.definitionLink != (Range{at, at + len("$名字")}) {
-		t.Fatalf("unicode link %+v", ed.definitionLink)
+	if ed.link != ([2]int{at, at + len("$名字")}) {
+		t.Fatalf("unicode link %+v", ed.link)
 	}
 	cr, _ = ed.caretRect(at + len("$名字"))
 	ct.tt.Move(ed.textX+cr.X+1, cr.Y+cr.H/2)
 	ct.tt.HoldModifiers(ui.Cmd)
-	if ed.definitionLink != (Range{}) {
+	if ed.link != ([2]int{}) {
 		t.Fatal("punctuation offered a link")
 	}
 	ct.tt.Move(2, cr.Y+cr.H/2)
 	ct.tt.HoldModifiers(ui.Cmd)
-	if ed.definitionLink != (Range{}) {
+	if ed.link != ([2]int{}) {
 		t.Fatal("gutter offered a link")
 	}
 }

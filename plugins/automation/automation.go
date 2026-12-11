@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -13,24 +14,54 @@ import (
 	"github.com/egoist/mygo/internal/surface"
 )
 
-// init listens on the socket MYGO_AUTOMATION names, if any, before any
-// window opens, so that the content of every window of native UI comes to
-// the plugin as it attaches.
+// init arranges for the content of every native UI window to come to the
+// plugin as it attaches, and defers opening MYGO_AUTOMATION until the app is
+// ready.
 func init() {
+	if runtime.GOOS == "android" {
+		// Android's host sets the environment after this package's init, as
+		// the library has to load to run anything: the variable shows by the
+		// time the app is ready, before any window opens.
+		a := newApp()
+		surface.Automate = a.attached
+		mygo.App.WhenReady(func() {
+			close(a.ready)
+			if path := os.Getenv("MYGO_AUTOMATION"); path != "" {
+				a.listen(path)
+			}
+		})
+		return
+	}
 	path := os.Getenv("MYGO_AUTOMATION")
 	if path == "" {
 		return
 	}
+	a := newApp()
+	// Setting a function pointer has no side effects. Keep it available before
+	// OnReady and WhenReady callbacks can create windows. The target stays in
+	// a.targets until the listener starts below.
+	surface.Automate = a.attached
+	mygo.App.WhenReady(func() {
+		if a.listen(path) {
+			close(a.ready)
+		}
+	})
+}
+
+func newApp() *app {
+	return &app{ready: make(chan struct{}), targets: map[*mygo.Window]target{}}
+}
+
+// listen serves requests on the socket at path, and reports whether it can.
+func (a *app) listen(path string) bool {
 	l, err := listen(path)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "mygo: automation:", err)
-		return
+		return false
 	}
-	a := &app{ready: make(chan struct{}), targets: map[*mygo.Window]target{}}
-	surface.Automate = a.attached
-	mygo.App.WhenReady(func() { close(a.ready) })
 	mygo.App.OnQuit(func() { l.Close() })
 	go serve(l, a)
+	return true
 }
 
 // app drives the running app's windows.

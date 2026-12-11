@@ -249,6 +249,28 @@ func (l *sourceList) Refresh(items []uint64, rows []platform.SourceListItem) {
 	})
 }
 
+// Forget has the list ask for the rows of items again as they show: where
+// AppKit keeps a row ready just out of view, at once.
+func (l *sourceList) Forget(items []uint64) {
+	if l.closed {
+		return
+	}
+	withPool(func() {
+		for _, item := range items {
+			delete(l.rows, item)
+			row := sendInt(l.outline, "rowForItem:", uintptr(l.object(item)))
+			if row < 0 {
+				continue
+			}
+			if v := send(l.outline, "viewAtColumn:row:makeIfNecessary:", 0, uintptr(row), 0); v != 0 {
+				if c := sourceCells[v]; c != nil {
+					c.show(v, l.row(item))
+				}
+			}
+		}
+	})
+}
+
 func (l *sourceList) Visible() []uint64 {
 	if l.closed {
 		return nil

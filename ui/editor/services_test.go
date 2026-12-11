@@ -19,9 +19,7 @@ func TestTextServicesOfEditor(t *testing.T) {
 
 func TestTextServicesOfReadOnlyEditor(t *testing.T) {
 	st := &State{Buffer: NewBuffer("one two three"), ReadOnly: true}
-	tt := ui.NewTester(func(c *ui.Context) {
-		View(c, st).Fill().AutoFocus()
-	}, 600, 400)
+	tt := newTester(func() { View(st).Style(fillStyle).AutoFocus() }, 600, 400)
 	st.SetSelections(Selection{Anchor: 4, Head: 7})
 	tt.Frame()
 	if got, editable := tt.ServicedText(); got != "two" || editable {
@@ -32,7 +30,7 @@ func TestTextServicesOfReadOnlyEditor(t *testing.T) {
 		t.Errorf("a service changed read-only text to %q", got)
 	}
 	// Its context menu is one of text, which the system adds to.
-	tt.RightClickAt(100, 10)
+	tt.Tester.RightClickAt(ui.Point{X: 100, Y: 10})
 	if tt.Menu() == nil || !tt.MenuOfText() {
 		t.Errorf("the editor's menu %v is not marked of text", tt.Menu())
 	}
