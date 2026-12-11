@@ -6,6 +6,7 @@ import (
 	"image/png"
 	"maps"
 	"slices"
+	"strings"
 	"unsafe"
 
 	"github.com/egoist/mygo/internal/platform"
@@ -603,7 +604,12 @@ func drawSourceRow(r TreeRow, bitmaps map[image.Image]*Bitmap, item func() Sourc
 				}
 				Row().Style(style.MinWidth(0)).Children(func() {
 					if it.TitlePrefix != "" && !it.Group {
-						Text(it.TitlePrefix).Style(muted, style.SingleLine(true), style.NoShrink(true))
+						// A space at its end keeps its room before the title.
+						prefix := it.TitlePrefix
+						if cut := strings.TrimRight(prefix, " "); cut != prefix {
+							prefix = cut + "\u00a0"
+						}
+						Text(prefix).Style(muted, style.SingleLine(true), style.NoShrink(true))
 					}
 					t := Text(it.Title).Style(line, title)
 					if it.Group {

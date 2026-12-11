@@ -1047,6 +1047,9 @@ func (e *engine) tick(now time.Time) {
 			if prop != propPose && prop != propTransforms && prop != propOpacity && prop != propPosition && prop != propDrag {
 				shown = false
 			}
+			if prop == propScroll {
+				e.followRows(e.x(r.id), t)
+			}
 			t.advance(now)
 			if (prop == propPosition || prop == propSize) && ms != nil && ms.landing() && t.near(0.25) {
 				// Flown, it arrives with its look, its box within a hair
@@ -1062,6 +1065,7 @@ func (e *engine) tick(now time.Time) {
 				x := e.x(r.id)
 				ox, oy := e.scrollOffset(x)
 				e.scrollStep(r.id, x, float32(t.value[0])-ox, float32(t.value[1])-oy)
+				e.followStep(x)
 			}
 			if !t.moving && !t.pending {
 				if prop == propDrag {

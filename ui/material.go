@@ -37,6 +37,10 @@ type Preferences struct {
 	// Queries 4's hover: none and any-hover: none. Tooltips and what shows
 	// on hover alone want a pointer that hovers.
 	NoHover, NoAnyHover bool
+	// ScrollBarsAlways is that scroll bars show at all times and take
+	// room beside what they scroll, as macOS's do with "Show scroll bars:
+	// Always" in System Settings, or a mouse plugged in.
+	ScrollBarsAlways bool
 }
 
 // PointerAccuracy is how accurately a pointing device points.

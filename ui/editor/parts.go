@@ -330,7 +330,8 @@ func (ed *editor) syncParts() {
 		p.compOpen.Set(open)
 		h := &ed.hover
 		hopen := h.shown && (h.build != nil || h.text != "" || len(h.diags) > 0)
-		if hopen && !p.hoverOpen.Peek() {
+		if hopen && (!p.hoverOpen.Peek() || h.given != ed.partsHoverGiven) {
+			ed.partsHoverGiven = h.given
 			p.hoverGen.Set(p.hoverGen.Peek() + 1)
 		}
 		p.hoverOpen.Set(hopen)

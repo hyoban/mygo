@@ -457,6 +457,12 @@ func TestCodeEditorParts(t *testing.T) {
 	if !ct.tt.HasText("x is an int") {
 		t.Fatalf("hover not built: %q", ct.tt.Texts())
 	}
+	// Given another while it shows, as its types expanded, it shows that.
+	ct.st.ShowHover(0, 1, "x is a number", nil)
+	ct.tt.Frame()
+	if !ct.tt.HasText("x is a number") || ct.tt.HasText("x is an int") {
+		t.Fatalf("hover not built again: %q", ct.tt.Texts())
+	}
 }
 
 // The default find bar stays within an editor beside a sidebar as the

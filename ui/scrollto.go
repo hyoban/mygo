@@ -229,6 +229,7 @@ func (e *engine) scrollTo(id nodeID, x, y float32, a []Animation) {
 		t.jump([]float64{float64(ox), float64(oy)}, now)
 		m.tracks[propScroll] = t
 	}
+	e.followRows(xe, t)
 	t.to([]float64{float64(x), float64(y)}, a[0], now)
 	e.startMoving(id, m)
 }
@@ -266,6 +267,25 @@ func (e *engine) scrollStep(id nodeID, xe *nodeExt, dx, dy float32) {
 		return
 	}
 	e.scrollBy(id, dx, dy)
+}
+
+// followRows has t, a ScrollTo of xe on its way, follow the rows of a
+// virtual list as they are measured.
+func (e *engine) followRows(xe *nodeExt, t *track) {
+	if v := virtualList(xe); v != nil {
+		if f, ok := v.(interface{ keepCourse(t *track) }); ok {
+			f.keepCourse(t)
+		}
+	}
+}
+
+// followStep notes where a step of a ScrollTo left a virtual list.
+func (e *engine) followStep(xe *nodeExt) {
+	if v := virtualList(xe); v != nil {
+		if f, ok := v.(interface{ stepped() }); ok {
+			f.stepped()
+		}
+	}
 }
 
 // stopScroll stops a scroll of id on its way, as the wheel takes over.

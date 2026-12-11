@@ -376,6 +376,7 @@ type editor struct {
 	// what of the completions they show.
 	parts            parts
 	partsCompVersion uint64
+	partsHoverGiven  int // hover.given as the hover was built
 	partsCompPrefix  string
 	partsCompN       int
 }

@@ -689,14 +689,17 @@ func (st *State) ShowCompletions(start int, items []Completion) {
 }
 
 // ShowHover shows what the text from start to end is: text in the
-// editor's font, and what build adds, as a hover of a language server.
+// editor's font, and what build adds, as a hover of a language server. One
+// that shows already shows these instead.
 func (st *State) ShowHover(start, end int, text string, build func()) {
 	st.ensure()
 	h := &st.ed.hover
 	h.shown, h.start, h.end, h.text, h.build = true, start, end, text, build
+	h.given++
 	if h.diags == nil {
 		h.diags = st.ed.diagnosticsAt(start)
 	}
+	st.ed.update() // in the next frame, whether one is due or not
 }
 
 // SetInlays shows inlay hints in the lines, as types and parameter

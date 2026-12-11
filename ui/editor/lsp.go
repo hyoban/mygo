@@ -341,6 +341,7 @@ type hover struct {
 	end     int
 	build   func()
 	text    string
+	given   int // counts what the app gave ShowHover
 	asked   int // the offset a request was made for
 	restAt  time.Time
 	restOff int

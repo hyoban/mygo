@@ -251,6 +251,13 @@ type virtual[T any, K comparable] struct {
 	landRow   int
 	landKey   K
 	landAlign style.Alignment
+	// course is a ScrollTo on its way, and courseOff the offset its last
+	// step left the view at (keepCourse).
+	course *track
+	// unpassed is that a scroll down may go past the anchor, whose height
+	// is not known yet.
+	unpassed  bool
+	courseOff float64
 }
 
 // newVirtual makes a virtual container in c, of no rows yet.
@@ -421,10 +428,14 @@ func (v *virtual[T, K]) scrollBy(dy float64) bool {
 		// Near: row by row from the anchor, so that rows measured since
 		// they were estimated do not move the view.
 		v.off += dy
-		for v.anchor < v.n-1 && v.off >= v.height(v.anchor)+gap {
+		// Past rows measured alone: the heights are estimates again once
+		// the items changed (sync), and the rows placed next are measured
+		// as they are passed.
+		for v.anchor < v.n-1 && (v.fixed > 0 || v.hs.knows(v.anchor)) && v.off >= v.height(v.anchor)+gap {
 			v.off -= v.height(v.anchor) + gap
 			v.anchor++
 		}
+		v.unpassed = v.fixed == 0 && !v.hs.knows(v.anchor)
 		if v.anchor == 0 {
 			v.off = max(v.off, 0)
 		}
@@ -527,6 +538,21 @@ func (v *virtual[T, K]) wheelBy(dx, dy float32) bool {
 func (v *virtual[T, K]) scrollFor(dy float32) {
 	v.scrollBy(float64(dy))
 }
+
+// keepCourse has t, a ScrollTo on its way, go on from where the view is after
+// the rows it passed were measured: the offset of the same rows changes
+// with the heights above them, which were estimates, and a step toward
+// the offset it had would leap by as much.
+func (v *virtual[T, K]) keepCourse(t *track) {
+	off, _, _ := v.bar()
+	if v.course == t {
+		t.shift(1, off-v.courseOff)
+	}
+	v.course, v.courseOff = t, off
+}
+
+// stepped notes where a step of the ScrollTo on its way left the view.
+func (v *virtual[T, K]) stepped() { v.courseOff, _, _ = v.bar() }
 
 func (v *virtual[T, K]) reveal(y, h float32) {
 	switch {
@@ -914,7 +940,9 @@ func (v *virtual[T, K]) sync() {
 		// A ScrollTo on its way goes on from where the anchor went with
 		// its item, by as far as the rows that came or went above it, not
 		// back to the offset it had.
-		m.tracks[propScroll].shift(1, v.top(v.anchor)+v.off-was)
+		d := v.top(v.anchor) + v.off - was
+		m.tracks[propScroll].shift(1, d)
+		v.courseOff += d
 	}
 	// A row holding the focus finds its item again, wherever it went; the
 	// others are found by their keys as the rows in view are placed.
@@ -1002,6 +1030,20 @@ func (v *virtual[T, K]) layout(full bool) {
 	} else {
 		v.anchor = max(0, min(v.anchor, v.n-1))
 	}
+	// Scrolled down, maybe past the anchor, whose height was not known: past
+	// the rows as high as they are.
+	for v.unpassed && v.anchor < v.n-1 {
+		h := v.height(v.anchor)
+		if row := v.row(v.anchor); row != nil {
+			h = float64(v.size(row))
+		}
+		if v.off < h+float64(v.gap) {
+			break
+		}
+		v.off -= h + float64(v.gap)
+		v.anchor++
+	}
+	v.unpassed = false
 	// Scrolled up past the anchor: the rows above, measured as they come,
 	// so that the rows in view move by as much as the wheel did.
 	for v.off < 0 && v.anchor > 0 {

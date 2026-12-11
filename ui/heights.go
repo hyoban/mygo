@@ -61,6 +61,12 @@ func (hs *rowHeights) estimate() float64 {
 	return hs.def
 }
 
+// knows reports whether row i is measured.
+func (hs *rowHeights) knows(i int) bool {
+	k, ok := hs.block(i / heightBlock)
+	return ok && hs.blocks[k].known&(1<<(i%heightBlock)) != 0
+}
+
 // height returns the height of row i, measured or estimated.
 func (hs *rowHeights) height(i int) float64 {
 	if k, ok := hs.block(i / heightBlock); ok {

@@ -264,6 +264,45 @@ func TestListGlideFollowsItsItem(t *testing.T) {
 	}
 }
 
+// A glide into a row of a List goes on as the items are set again on its
+// way, whose rows' heights are then far from their estimates: it passes
+// no row but those it scrolls past, and ends at its place.
+func TestListGlideKeepsItsCourse(t *testing.T) {
+	items := NewSignalFunc([]int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}, func(a, b []int) bool { return false })
+	var l *ListElement[int, int]
+	var mark Element
+	tt := NewTester(func() {
+		l = List(items, self, func(i int, _ ListRow) {
+			h := float32(30)
+			if i%2 == 1 {
+				h = 700
+			}
+			Box().Style(style.Height(h), style.Width(style.Fill)).Children(func() {
+				if i == 3 {
+					mark = Box().Style(style.Position(style.Absolute), style.Top(600), style.Width(1), style.Height(1))
+				}
+			})
+		}).Style(style.Padding(0), style.Grow(1))
+	}, 400, 300)
+	tt.Frame()
+	l.ScrollTo(2, style.Start)
+	tt.Frame()
+	mark.ScrollIntoView(ScrollIntoViewOptions{Align: style.Start, Animation: &Smooth})
+	at := mark.Bounds().Y
+	for tt.Advance(16 * time.Millisecond); tt.Animating(); tt.Advance(16 * time.Millisecond) {
+		y := mark.Bounds().Y
+		if y > at+1 || y < at-200 {
+			t.Fatalf("on its way, the mark went from %v to %v", at, y)
+		}
+		at = y
+		items.Set(items.Peek())
+	}
+	tt.Frame()
+	if y := mark.Bounds().Y; y < -1 || y > 1 {
+		t.Errorf("the mark ended at %v, want the top", y)
+	}
+}
+
 // The app scrolling a List at once stops a ScrollTo on its way, as the
 // wheel does.
 func TestListInstantScrollStopsAGlide(t *testing.T) {
