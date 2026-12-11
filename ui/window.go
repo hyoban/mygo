@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/raster"
+	"github.com/egoist/mygo/internal/reactive"
 	"github.com/egoist/mygo/internal/scene"
 	"github.com/egoist/mygo/internal/surface"
 	"github.com/egoist/mygo/internal/text"
@@ -920,6 +921,9 @@ func (e *engine) close() {
 	}
 	e.closing = false
 	e.closed = true
+	if reactive.DisposedMemoDiagnostics && reactive.DisposedDepended != nil {
+		defer reactive.DeferDisposedReports()()
+	}
 	if d, ok := e.gesture.(*dragger); ok {
 		// A drag the window started is given up with it.
 		d.escape()
