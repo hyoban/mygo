@@ -206,16 +206,20 @@ func (s *elastic) along(id nodeID, axis int, raw, d float32) float32 {
 	x, n := e.x(id), e.n(id)
 	if x.virt != nil {
 		off, _, _ := x.virt.bar()
-		fn := x.onScroll
-		e.handle(func() { fn(0, d) })
-		now, total, view := x.virt.bar()
-		// The rows coming into view may measure other than they were
-		// taken to: only at an end is anything left.
-		if d < 0 && now > 0.5 || d > 0 && now < total-view-0.5 {
+		fn, moved := x.onScroll, false
+		e.handle(func() { moved = fn(0, d) })
+		if !moved {
+			return d // at the end it goes to
+		}
+		// The offsets are estimates, which fall as the items change and
+		// the heights known go: they don't tell the end, which the rows
+		// placed next do, for the next pull. The top alone is known.
+		now, _, _ := x.virt.bar()
+		if d > 0 || now > 0.5 {
 			return 0
 		}
 		left := d - float32(now-off)
-		if abs32(left) < 0.01 || (left < 0) != (d < 0) {
+		if left > -0.01 {
 			return 0
 		}
 		return left

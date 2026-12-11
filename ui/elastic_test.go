@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -119,6 +120,58 @@ func TestRubberBandList(t *testing.T) {
 	tt.Advance(2 * time.Second)
 	if top() != 0 {
 		t.Errorf("let go, the list is at %v, not the top", top())
+	}
+}
+
+// Items given again clear the heights the list knows, in the middle of a
+// touchpad's scroll: the offset they put it at falls, which is not its end.
+func TestRubberBandListItemsChange(t *testing.T) {
+	items := make([]int, 10)
+	for i := range items {
+		items[i] = i
+	}
+	again := NewSignal(0)
+	var l *ListElement[int, int]
+	tt := NewTester(func() {
+		l = List(func() []int { again.Get(); return slices.Clone(items) }, func(i int) int { return i }, func(i int, _ ListRow) {
+			Box().Style(style.Height(float32(30 + i%2*1000)))
+		}).Style(style.Size(200, 200))
+	}, 200, 200)
+	tt.e.elastic = newElastic(tt.e)
+	tt.Frame()
+	over := func() float32 { return tt.e.x(l.id).overY }
+	scroll := func(dy float64) {
+		tt.pev(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 100, Y: 100, DY: dy, Precise: true})
+		tt.Frame()
+	}
+	for i := 0; !l.v.atEnd; i++ {
+		if i == 500 {
+			t.Fatalf("the list stopped in row %d", l.v.anchor)
+		}
+		again.Set(i + 1)
+		scroll(40)
+		if over() != 0 && !l.v.atEnd {
+			t.Fatalf("pulled by %v in row %d, short of the end", over(), l.v.anchor)
+		}
+	}
+	scroll(40)
+	if over() <= 0 {
+		t.Error("the list is not pulled past its end")
+	}
+	tt.pev(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 100, Y: 100, Precise: true, ScrollEnded: true})
+	tt.Advance(2 * time.Second)
+	if over() != 0 || !l.v.atEnd {
+		t.Errorf("let go, the list is pulled by %v, at its end %v", over(), l.v.atEnd)
+	}
+	for i := 0; l.v.anchor > 0 || l.v.off > 0; i++ {
+		if i == 500 {
+			t.Fatalf("the list stopped in row %d on its way up", l.v.anchor)
+		}
+		again.Set(-i - 1)
+		scroll(-40)
+		if over() != 0 && (l.v.anchor > 0 || l.v.off > 0) {
+			t.Fatalf("pulled by %v in row %d, short of the top", over(), l.v.anchor)
+		}
 	}
 }
 
