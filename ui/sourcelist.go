@@ -233,6 +233,8 @@ type sourceList[T any, K comparable] struct {
 	last     []uint64
 	opened   []sourceBranch
 	selected uint64
+	// pending holds the outline's notifications until the next turn.
+	pending []sourceBranch
 	// menu are the items of the row's menu showing.
 	menu []*MenuItem
 }
@@ -522,7 +524,23 @@ func (b *sourceList[T, K]) Selected(id uint64) {
 }
 
 func (b *sourceList[T, K]) Expanded(id uint64, open bool) {
-	b.e.handle(func() { b.open.Peek().Set(b.key(b.itemOf(id)), open) })
+	// AppKit can report a child closing before its parent. Reconciling
+	// between those notifications tries to reopen the parent mid-collapse.
+	b.pending = append(b.pending, sourceBranch{id, open})
+	if len(b.pending) > 1 {
+		return
+	}
+	b.e.ctx.Post(func() {
+		pending := b.pending
+		b.pending = nil
+		if !b.el.Valid() {
+			return
+		}
+		set := b.open.Peek()
+		for _, br := range pending {
+			set.Set(b.key(b.itemOf(br.id)), br.open)
+		}
+	})
 }
 
 func (b *sourceList[T, K]) Clicked(id uint64) {

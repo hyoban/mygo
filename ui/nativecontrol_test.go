@@ -172,6 +172,7 @@ type fakeList struct {
 	scrolled uint64
 	style    platform.SourceListStyle
 	reloads  int
+	expands  int
 }
 
 func (l *fakeList) children(id uint64) []uint64 {
@@ -222,9 +223,12 @@ func (l *fakeList) Reload(id uint64) {
 	delete(l.kids, id)
 	delete(l.rows, id)
 }
-func (l *fakeList) Expand(id uint64, open, _ bool) { l.open[id] = open }
-func (l *fakeList) Expanded(id uint64) bool        { return l.open[id] }
-func (l *fakeList) Update(f func())                { f() }
+func (l *fakeList) Expand(id uint64, open, _ bool) {
+	l.open[id] = open
+	l.expands++
+}
+func (l *fakeList) Expanded(id uint64) bool { return l.open[id] }
+func (l *fakeList) Update(f func())         { f() }
 func (l *fakeList) Refresh(ids []uint64, rows []platform.SourceListItem) {
 	for i, id := range ids {
 		l.rows[id] = rows[i]
@@ -329,5 +333,41 @@ func TestSourceList(t *testing.T) {
 	}
 	if u := dt.Untracked(); len(u) > 0 {
 		t.Errorf("untracked reads: %v", u)
+	}
+}
+
+func TestSourceListCollapseWithExpandedChild(t *testing.T) {
+	dirs := map[string][]string{"": {"a"}, "a": {"a/b"}, "a/b": {"a/b/c"}}
+	open := NewSet("a", "a/b")
+	tt, s := nativeTester(func() {
+		SourceList(dirs[""], func(p string) string { return p },
+			func(p string) []string { return dirs[p] },
+			func(p string) SourceListItem { return SourceListItem{Title: p} }).Expanded(open)
+	})
+	l := s.lists[0]
+	if got := l.titles(); !slices.Equal(got, []string{"a", "a/b", "a/b/c"}) {
+		t.Fatalf("expanded list shows %q", got)
+	}
+
+	// AppKit collapses parent and child before notifying child then parent.
+	a, b := l.id("a"), l.id("a/b")
+	l.expands = 0
+	l.open[a], l.open[b] = false, false
+	l.h.Expanded(b, false)
+	if l.open[a] {
+		t.Fatal("reopened the parent during its child's collapse notification")
+	}
+	l.h.Expanded(a, false)
+	tt.Frame()
+	if l.expands != 0 {
+		t.Errorf("called Expand %d times for a native collapse", l.expands)
+	}
+	if open.PeekLen() != 0 || l.open[a] || l.open[b] {
+		t.Fatalf("after collapse, open keys %q, native state %v", open.PeekKeys(), l.open)
+	}
+	open.Add("a")
+	tt.Frame()
+	if got := l.titles(); !slices.Equal(got, []string{"a", "a/b"}) {
+		t.Errorf("reopened parent shows %q", got)
 	}
 }
