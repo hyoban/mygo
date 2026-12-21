@@ -102,6 +102,7 @@ func DiffView(d *DiffState) ui.Element {
 		ed.beforePlace = func(w, h float32) { d.placing(ed, w, h) }
 		old := i == 0
 		ed.afterPlace = func() {
+			d.refit()
 			d.placeParts()
 			if !old {
 				d.tellView()
@@ -189,6 +190,23 @@ func (p *diffPlacer) ContentSize() (float32, float32) {
 		h = max(h, d.eds[0].view.heights.total())
 	}
 	return 0, float32(h)
+}
+
+// refit has a diff as high as its lines laid out again where they are
+// higher or lower than it was placed: a line's rows are counted again as
+// it shows, with the faces of its highlighting, which comes in the frames
+// after, and those of a line coming into view.
+func (d *DiffState) refit() {
+	if !d.FitContent || d.root == (ui.Element{}) || !d.root.Valid() {
+		return
+	}
+	h := d.eds[1].view.heights.total()
+	if d.Layout != DiffUnified {
+		h = max(h, d.eds[0].view.heights.total())
+	}
+	if float32(h) != d.height {
+		d.root.Relayout()
+	}
 }
 
 func (p *diffPlacer) Place(w, h float32) {
