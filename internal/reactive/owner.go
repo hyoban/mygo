@@ -440,6 +440,10 @@ func (o *Owner) Dispose() {
 	if o.disposed {
 		return
 	}
+	// What its cleanups write runs once it has gone, not as it goes: an
+	// effect it wakes could dispose it again, or run under it.
+	rt.batch++
+	defer settleBatch()
 	defer func() {
 		o.disposed = true
 		if p := o.parent; p != nil && (!DisposedMemoDiagnostics || p != o) && !p.disposing {
@@ -464,6 +468,8 @@ func (o *Owner) disposeOwned() {
 		return
 	}
 	o.disposing = true
+	rt.batch++
+	defer settleBatch()
 	if DisposedMemoDiagnostics {
 		gone.disposals++
 	}
@@ -477,11 +483,17 @@ func (o *Owner) disposeOwned() {
 		rt.observer, rt.owner, rt.ownerNode, rt.untracked, rt.owned = prevObs, prevOwner, prevNode, prevUntracked, prevOwned
 	}()
 	var first any
-	for i := len(o.owned) - 1; i >= 0; i-- {
-		o.owned[i].dispose(&first)
+	// Taken from o as they go: what goes may own more of o, or dispose o
+	// again, which finds nothing left of them.
+	owned := o.owned
+	o.owned, o.dead = nil, 0
+	for i := len(owned) - 1; i >= 0; i-- {
+		owned[i].dispose(&first)
 	}
-	clear(o.owned)
-	o.owned, o.dead = o.owned[:0], 0
+	clear(owned)
+	if o.owned == nil {
+		o.owned = owned[:0]
+	}
 	if len(o.cleanups) > 0 {
 		cleanups := o.cleanups
 		o.cleanups = nil
@@ -576,3 +588,15 @@ func OnCleanup(fn func()) {
 
 // CurrentOwner returns the current owner, or nil.
 func CurrentOwner() *Owner { return currentOwner() }
+
+// settleBatch ends a batch, running what its writes woke once no batch
+// or computation is left, as Batch does.
+func settleBatch() {
+	rt.batch--
+	if rt.batch == 0 && rt.computing == 0 {
+		flush()
+	}
+	if DisposedMemoDiagnostics && (gone.memos != nil || gone.revived != nil) {
+		settleGone()
+	}
+}
