@@ -811,6 +811,19 @@ func registerSourceListClasses() {
 		info := send(note, "userInfo")
 		return itemOf(send(info, "objectForKey:", uintptr(nsString("NSObject"))))
 	}
+	// expanded tells the handler an item opened or closed once the outline
+	// view has done with it: told as it tells us, the handler's answer,
+	// which opens and closes items to match the app's, would reach an
+	// outline view still in the middle of it, which takes an item it has
+	// not yet marked open for one to open, and throws ("should not be
+	// expanded already").
+	expanded := func(self id, item uint64, open bool) {
+		theBackend.post(func() {
+			if l := list(self); l != nil {
+				l.h.Expanded(item, open)
+			}
+		})
+	}
 	classDef("MyGoSourceListDelegate", "NSObject", []string{"NSOutlineViewDataSource", "NSOutlineViewDelegate"}, []objc.MethodDef{
 		method("outlineView:numberOfChildrenOfItem:", func(self id, _ objc.SEL, ov, item id) int {
 			l := list(self)
@@ -880,12 +893,12 @@ func registerSourceListClasses() {
 		}),
 		method("outlineViewItemDidExpand:", func(self id, _ objc.SEL, note id) {
 			if l := list(self); l != nil && !l.syncing {
-				l.h.Expanded(notified(note), true)
+				expanded(self, notified(note), true)
 			}
 		}),
 		method("outlineViewItemDidCollapse:", func(self id, _ objc.SEL, note id) {
 			if l := list(self); l != nil && !l.syncing {
-				l.h.Expanded(notified(note), false)
+				expanded(self, notified(note), false)
 			}
 		}),
 		method("mygoSourceListClicked:", func(self id, _ objc.SEL, sender id) {
