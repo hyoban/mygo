@@ -405,6 +405,12 @@ func (d *DiffState) Stats() (added, deleted int) {
 	return d.model.stats()
 }
 
+// Prepare compares the texts now, as Stats does, with no binding
+// following them: for a DiffState no window shows yet, as an app makes
+// one off the main thread to show it diffed already. Stats, Hunks and
+// Comparing follow the changes, which only the main thread may do.
+func (d *DiffState) Prepare() { d.ensure() }
+
 // Comparing reports whether the texts are being compared off the main
 // thread, as large texts a window shows are: until they are, the viewer
 // shows them without changes, and Hunks and Stats have none. The window
